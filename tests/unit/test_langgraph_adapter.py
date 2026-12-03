@@ -1,0 +1,78 @@
+import asyncio
+from types import SimpleNamespace
+
+from langchain_core.messages import AIMessage, ToolMessage
+
+from framework.adapters.langgraph import _pending, _tool_error_middleware, approval_command, run_turn
+from framework.tracing import TurnOutput, strip_serialized_blocks
+
+
+def test_approval_command_has_one_decision_per_pending_call():
+    cmd = approval_command([{"name": "a"}, {"name": "b"}])
+    assert cmd.resume == {"decisions": [{"type": "approve"}, {"type": "approve"}]}
+    rejected = approval_command(1, "reject", "not now")
+    assert rejected.resume == {"decisions": [{"type": "reject", "message": "not now"}]}
+
+
+def test_pending_reads_action_requests():
+    update = {"__interrupt__": [SimpleNamespace(value={"action_requests": [{"name": "open_ticket", "args": {}}]})]}
+    assert _pending(update) == [{"name": "open_ticket", "args": {}}]
+    assert _pending({"model": {}}) == []
+
+
+def test_turn_output_tracks_answer_and_interrupt():
+    out = TurnOutput()
+    out.observe({"model": {"messages": [AIMessage(content="Here you go")]}})
+    assert out.value == "Here you go"
+    out.observe({"__interrupt__": [SimpleNamespace(value={"action_requests": [{"name": "t", "args": {"x": 1}}]})]})
+    assert out.value == "Waiting for human approval: t({'x': 1})"
+
+
+def test_strip_serialized_reasoning_blocks():
+    text = '[{"type": "reasoning", "summary": []}][{"type": "text", "text": "Hi"}] there'
+    assert strip_serialized_blocks(text) == "Hi there"
+
+
+class _FakeAgent:
+    def __init__(self, updates):
+        self.updates = updates
+
+    async def astream(self, payload, config, stream_mode):
+        assert stream_mode == "updates" and config["configurable"]["thread_id"] == "t1"
+        for u in self.updates:
+            yield u
+
+
+def test_run_turn_collects_tools_answer_and_pending():
+    updates = [
+        {"tools": {"messages": [ToolMessage(content="{}", tool_call_id="1", name="lookup_order")]}},
+        {"model": {"messages": [AIMessage(content="ORD-1 is late")]}},
+        {"__interrupt__": [SimpleNamespace(value={"action_requests": [{"name": "open_ticket", "args": {}}]})]},
+    ]
+    result = asyncio.run(run_turn(_FakeAgent(updates), "hi", "t1"))
+    assert result.tools_called == ["lookup_order"]
+    assert result.interrupted and result.pending_approvals[0]["name"] == "open_ticket"
+    assert result.answer.startswith("Waiting for human approval")
+
+
+def _request(name):
+    return SimpleNamespace(tool_call={"name": name, "id": "call-1"})
+
+
+def test_tool_errors_become_results_and_side_effecting_tools_are_not_retried(monkeypatch):
+    import framework.adapters.langgraph as lg
+
+    monkeypatch.setattr(lg, "RETRY_DELAY_S", 0)
+    middleware = _tool_error_middleware(frozenset({"create_ticket"}))
+    calls = {"n": 0}
+
+    async def failing(_request):
+        calls["n"] += 1
+        raise RuntimeError("boom")
+
+    msg = asyncio.run(middleware.awrap_tool_call(_request("create_ticket"), failing))
+    assert calls["n"] == 1 and msg.status == "error" and "boom" in msg.content
+
+    calls["n"] = 0
+    asyncio.run(middleware.awrap_tool_call(_request("lookup_order"), failing))
+    assert calls["n"] == 2  # read-only tools get one retry

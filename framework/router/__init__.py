@@ -1,13 +1,12 @@
 """Router protocol and reference implementations for intent-to-skill dispatch.
 
 Provides ``RouterClient`` protocol, four reference routers (rule-based,
-lexical, embedding, LLM), a composite cascading router, a ``RoutingJudge``
-for evaluation, and a ``run_routed_turn`` orchestrator that combines routing
-with skill execution.
+lexical, embedding, LLM), a composite cascading router, and a
+``run_routed_turn`` orchestrator that combines routing with skill execution.
 
 Every router emits ``routing.*`` trace tags; ``run_routed_turn`` additionally
 emits ``skill.*`` tags after execution and ``agent.*`` tags if an
-``AgentContext`` is provided. See ``framework.mlflow_tracing_utils`` for the
+``AgentContext`` is provided. See ``framework.tracing`` for the
 full tag schema.
 """
 from framework.router._composite import CompositeRouter
@@ -18,7 +17,6 @@ from framework.router._core import (
 )
 from framework.router._orchestration import (
     RoutedTurnResult,
-    RoutingJudge,
     run_routed_turn,
 )
 from framework.router._tiers import (
@@ -26,7 +24,6 @@ from framework.router._tiers import (
     LexicalRouter,
     LLMRouter,
     RuleBasedRouter,
-    SemanticRouter,
 )
 
 __all__ = [
@@ -38,8 +35,6 @@ __all__ = [
     "RouterClient",
     "RoutingContext",
     "RoutingDecision",
-    "RoutingJudge",
     "RuleBasedRouter",
-    "SemanticRouter",
     "run_routed_turn",
 ]

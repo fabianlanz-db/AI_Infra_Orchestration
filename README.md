@@ -1,305 +1,213 @@
-# AI Orchestration Framework
+# AI Infra Orchestration
 
-Databricks-first reference architecture for running **any AI agent runtime**
-(DSPy, LangGraph, external services, custom) on top of a governed Databricks
-AI backend — Foundation Model Serving, Vector Search, Lakebase memory,
-MLflow tracing, and AI Gateway-governed MCP.
+Templates for plugging any agent runtime into a governed Databricks agentic backend. Teams keep
+their framework of choice (LangGraph, DSPy, Agent Bricks, an external service) and get the same
+backend underneath: governed models and tools through Unity Gateway, memory in Lakebase,
+retrieval on AI Search, and tracing, evaluation and monitoring in MLflow 3, all under Unity
+Catalog.
+
+The repository has three parts:
+
+* **`framework/`**, a small Python package with one module per backend capability. It wraps the
+  official Databricks libraries (`databricks-sdk`, `databricks-langchain`, `databricks-mcp`,
+  `mlflow`) with the defaults and guardrails that production agents need.
+* **A Databricks Asset Bundle** that deploys the shared backend: a Unity Gateway model service, a
+  Lakebase project, a trace experiment stored in Unity Catalog, a quality-gate job, a monitoring job
+  and a showcase app.
+* **Templates and examples**: a LangGraph agent, an Agent Bricks overlay, DSPy and external runtime
+  adapters, and a live smoke test that checks the whole stack.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    subgraph Runtimes["Agent Runtimes (any)"]
-        direction TB
-        R1["Databricks App<br/>(Streamlit)"]
-        R2["External API<br/>service"]
+    subgraph Runtimes["Agent runtimes"]
+        R1["LangGraph / LangChain v1"]
+        R2["Agent Bricks app"]
         R3["DSPy program"]
-        R4["LangGraph graph"]
-        R5["Custom UI / SDK"]
+        R4["External service<br/>(Pattern A)"]
     end
 
-    subgraph Framework["Orchestration Framework (framework/)"]
-        direction TB
-        Router["Router<br/>rule · lexical · embedding · LLM · composite"]
-        Registry["Skill Registry<br/>+ MCP Catalog"]
-        McpClient["MCP Client<br/>(AI Gateway)"]
-        UcPub["UC Function<br/>Publisher"]
-        Adapters["DSPy / LangGraph / OpenAPI<br/>adapters"]
-        Judges["Judge framework<br/>(custom + MLflow scorers)"]
-        Tracing["MLflow tracing<br/>(tags + trace-id propagation)"]
-
-        Router --> Registry
-        Registry --> Adapters
-        Registry --> McpClient
+    subgraph Framework["framework/"]
+        LLM["llm<br/>gateway model calls"]
+        MCP["mcp<br/>gateway MCP services"]
+        MEM["memory<br/>checkpoints + long-term"]
+        RET["retrieval<br/>AI Search"]
+        TR["tracing<br/>UC traces, tags, traceparent"]
+        EV["evaluation<br/>scorers, gate, monitoring"]
+        ORC["skills · router · uc_publish"]
     end
 
-    subgraph Backend["Databricks AI Backend"]
-        direction TB
-        FM["Foundation Model<br/>Serving Endpoint"]
-        VS["Vector Search<br/>(hybrid index)"]
-        LB[("Lakebase<br/>Postgres memory<br/>+ checkpoints")]
-        MLF["MLflow<br/>Tracing + Eval"]
-        UC["Unity Catalog<br/>(governance)"]
-        AIG["AI Gateway<br/>(MCP governance)"]
+    subgraph Backend["Databricks backend (Unity Catalog governed)"]
+        UGM["Unity Gateway<br/>model service"]
+        UGT["Unity Gateway<br/>MCP services"]
+        LB[("Lakebase<br/>Postgres + pgvector")]
+        AIS["AI Search index"]
+        ML["MLflow experiment<br/>traces in UC tables"]
+        UCF["UC functions"]
     end
 
     Runtimes --> Framework
-    Framework --> Backend
-
-    Router -. routes to .-> FM
-    Registry -. retrieves .-> VS
-    Registry -. reads/writes .-> LB
-    Adapters -. checkpoints .-> LB
-    Judges -. logs scores .-> MLF
-    Tracing -. emits traces .-> MLF
-    McpClient -. governed by .-> AIG
-    UcPub -. publishes to .-> UC
-    VS -- governed by --> UC
-    LB -- governed by --> UC
-    AIG -- fronted by --> UC
-
-    classDef run fill:#e8f1ff,stroke:#4a79c4,color:#1f3864;
-    classDef fw  fill:#fff4e0,stroke:#d9a441,color:#6b4513;
-    classDef be  fill:#e6f4ea,stroke:#3f9b5a,color:#1f5e33;
-    class R1,R2,R3,R4,R5 run;
-    class Router,Registry,McpClient,UcPub,Adapters,Judges,Tracing fw;
-    class FM,VS,LB,MLF,UC,AIG be;
+    LLM --> UGM
+    MCP --> UGT
+    MCP --> UCF
+    MEM --> LB
+    RET --> AIS
+    TR --> ML
+    EV --> ML
+    ORC --> UCF
 ```
 
-### Routed turn — sequence
+A turn in the showcase agent: the user's question goes to a LangGraph agent whose LLM is the
+Unity Gateway model service. The agent recalls the user's facts from Lakebase, calls MCP and
+retrieval tools, and pauses for human approval before a tool that changes something. The paused
+state is checkpointed in Lakebase, so approval can resume on any replica. The whole turn is one
+MLflow trace stored in Unity Catalog, and registered scorers grade it automatically.
 
-```mermaid
-sequenceDiagram
-    participant User
-    participant Runtime as Agent Runtime
-    participant Router
-    participant Registry as Skill Registry
-    participant Skill as Resolved Skill
-    participant Backend as Databricks Backend
-    participant MLflow
+## Which capability for which need
 
-    User->>Runtime: prompt + session_id
-    Runtime->>Router: route(query, context)
-    Router->>Registry: list_skills()
-    Registry-->>Router: SkillDefinition[]
-    Router-->>Runtime: RoutingDecision (skill, confidence)
-    Runtime->>Skill: execute(SkillInput)
-    Skill->>Backend: VS.retrieve / FM.generate / MCP.invoke
-    Backend-->>Skill: result + latency
-    Skill-->>Runtime: SkillResult
-    Runtime->>Backend: Lakebase.write_exchange(session)
-    Runtime-->>MLflow: trace + agent/routing/skill/mcp tags
-    Runtime-->>User: response + metrics
-```
+| Need | Use | Module |
+|---|---|---|
+| Call an LLM with fallback, rate limits and an audit table | Unity Gateway model service | `framework.llm` |
+| Give an agent tools without writing integrations | Unity Gateway MCP services (`system.ai.*` and your own) | `framework.mcp` |
+| Expose your own logic as a governed tool for every client | UC function over a UC HTTP connection | `framework.uc_publish` |
+| Survive restarts and pause for approval | LangGraph checkpoints in Lakebase | `framework.memory.checkpointer` |
+| Remember users across conversations | Semantic long-term memory in Lakebase | `framework.memory.LongTermMemory` |
+| Ground answers in documents | AI Search hybrid retrieval | `framework.retrieval` |
+| See every step of every turn | MLflow 3 tracing to Unity Catalog | `framework.tracing` |
+| Block a bad release | Quality gate with judges and code scorers | `framework.evaluation.run_gate` |
+| Catch regressions in production | Registered scorers on live traces | `framework.evaluation.start_monitoring` |
+| Dispatch deterministically before the model | Rule, embedding, LLM and composite routers | `framework.router` |
+| Least-privilege access for the runtime | UC, gateway, experiment and Lakebase grants | `framework.grants` |
 
-## Core backend services
+## Quickstart
 
-- **FM Endpoint** — centralized LLM inference via Databricks Model Serving.
-- **Vector Search** — semantic + hybrid retrieval over curated knowledge.
-- **Lakebase** — transactional session memory and operational state.
-- **MLflow** — end-to-end tracing, quality evaluation, observability.
-- **Unity Catalog** — governance over data, tools (UC Functions), and
-  AI Gateway connections.
-- **AI Gateway** — Unity-Catalog-governed control plane for MCP servers:
-  unified auth, permissions, and audit for managed / external / custom
-  MCP tools.
+### 1. Deploy the backend
 
-## Orchestration surfaces
-
-- **Skill Registry** — Protocol-based registry for declaring, discovering,
-  and executing agent skills.
-- **Router** — Intent-to-skill dispatch: rule-based, lexical, embedding,
-  LLM, and composite cascading strategies.
-- **MCP Catalog + Client** — Register managed / external / custom MCP
-  servers and invoke their tools through a single governed path
-  (Streamable HTTP via the official `mcp` SDK, AI Gateway-fronted).
-- **UC Function Publisher** — Publish framework skills as Unity Catalog
-  Functions, automatically discoverable as MCP tools via the managed
-  Functions MCP endpoint.
-- **Unified Tool Catalog** — Single JSON payload combining native skills,
-  UC Functions, and MCP tools for external agents.
-- **Judge Framework** — Custom judges + MLflow scorer bridge.
-- **DSPy / LangGraph Adapters** — Optional bridges so these frameworks
-  can use the Databricks backend directly.
-- **Observability Tags** — Stable MLflow trace tag schema (`agent.*`,
-  `routing.*`, `skill.*`, `mcp.*`) consumed by any dashboard.
-
-## Repository Structure
-
-- `apps/ai_infra_showcase_app/` — Streamlit Databricks App reference
-- `framework/` — reusable modules:
-  - `router/` — package: protocol, tiers (rule, lexical, embedding, LLM),
-    composite, orchestrator, routing judge
-  - `skill_registry.py` — skill protocol, registry with keyword or
-    embedding discovery
-  - `reference_skills.py` — Vector Search / Memory / Generate reference skills
-  - `fm_agent_utils.py` — FM Serving client with retry/backoff + health
-  - `vector_search_utils.py` — typed retrieval + context formatting
-  - `lakebase_utils.py` — session memory with OAuth-first auth
-  - `mlflow_tracing_utils.py` — tracing + stable tag schema
-    (`AgentContext`, `set_*_tags`, header serdes, context manager)
-  - `external_model_hooks.py` — `ExternalModelClient` + OpenAPI client
-  - `mcp_catalog_utils.py` — MCP server catalog + tool discovery
-  - `mcp_client.py` — AI Gateway-governed MCP invocation client
-  - `mcp_auth.py` — U2M / M2M / PAT auth strategies + compat check
-  - `mcp_servers.py` — factory helpers for managed / external / custom servers
-  - `mcp_tool_skill.py` — internal MCP tool ↔ skill adapter
-  - `uc_function_publisher.py` — publish skills as UC Functions
-  - `reference_uc_bindings.py` — worked bindings for Vector Search + Generate
-  - `unified_catalog.py` — single payload for external agents
-  - `judge_hooks.py` — custom judge protocol + MLflow scorer bridge
-  - `dspy_adapter.py` / `langgraph_adapter.py` — optional adapters
-- `scripts/` — bootstrap, synthetic data, evaluation:
-  - `bootstrap_ai_infra_resources.py` — UC / VS / Lakebase provisioning
-  - `bootstrap_skill_catalog.py` — populate skill registry + MCP catalog
-  - `build_eval_dataset.py` / `run_mlflow_eval.py` — MLflow GenAI evaluation
-  - `build_assessment_dataset.py` / `run_assessment.py` — custom-judge assessment
-  - `run_routing_eval.py` — routing accuracy regression suite
-- `tests/unit/` — unit tests for every module
-- `tests/integration/` — end-to-end round-trip tests
-- `docs/` — reference docs:
-  - [`observability_tags.md`](./docs/observability_tags.md) — trace tag schema
-  - [`mcp_integration.md`](./docs/mcp_integration.md) — MCP client + auth + discovery
-  - [`uc_function_publishing.md`](./docs/uc_function_publishing.md) — publish skills as UC Functions
-  - [`routing_architecture.md`](./docs/routing_architecture.md) — router design
-  - [`external_connectivity_guidelines.md`](./docs/external_connectivity_guidelines.md) — production connectivity
-  - [`mlflow_judging_guidelines.md`](./docs/mlflow_judging_guidelines.md) — judge patterns
-  - `guides/` — module-level how-tos:
-    [external models](./docs/guides/external-models.md),
-    [vector search](./docs/guides/vector-search.md),
-    [Lakebase memory](./docs/guides/lakebase-memory.md),
-    [MLflow tracing](./docs/guides/mlflow-tracing.md)
-
-## Installation
-
-The framework is packaged via `pyproject.toml` with optional extras so
-you install only what you use:
+Requires the Databricks CLI (v0.270 or later) and `uv`.
 
 ```bash
-pip install -e ".[mcp]"        # core + MCP client
-pip install -e ".[dspy]"       # core + DSPy adapter
-pip install -e ".[langgraph]"  # core + LangGraph adapter
-pip install -e ".[app]"        # core + Streamlit demo app
-pip install -e ".[dev]"        # core + pytest + ruff
-pip install -e ".[all]"        # everything
+make install
+databricks bundle deploy --var catalog=<catalog> --var warehouse_id=<warehouse-id>   # or: make deploy PROFILE=<profile>
+make app-grants PROFILE=<profile>      # least-privilege grants for the showcase app
+make monitoring PROFILE=<profile>      # start production scorers on the trace experiment
+make smoke PROFILE=<profile>           # live check of every capability
 ```
 
-## Quickstart — in-workspace agent
+Instead of passing `--var` every time, put the values in
+`.databricks/bundle/dev/variable-overrides.json` (not committed). The bundle creates the schema
+`<catalog>.<schema>`, the model service `<catalog>.<schema>.agent_llm`, the Lakebase project, the
+experiment, the two jobs and the app `ai-infra-agent-showcase`. In development mode, names get a
+`dev_<user>_` prefix.
+
+### 2. Plug in a LangGraph agent (in the workspace or a Databricks App)
 
 ```python
-from databricks.sdk import WorkspaceClient
-from framework.mcp_auth import WorkspaceClientAuth
-from framework.mcp_client import DatabricksMCPClient
-from framework.mcp_catalog_utils import MCPCatalogClient
-from framework.mcp_servers import managed_functions_server
-from framework.skill_registry import SkillRegistry
+from framework.adapters.langgraph import approval_command, build_agent, run_turn
+from framework.memory import LongTermMemory, actor_key, async_checkpointer, async_long_term_store, memory_tools
+from framework.tracing import configure_tracing
+from framework import mcp
 
-wc = WorkspaceClient()
-auth = WorkspaceClientAuth(wc)                     # auto-detects U2M / M2M
-client = DatabricksMCPClient(auth=auth)
+configure_tracing("/Shared/my-agent", uc_catalog="main", uc_schema="agents", warehouse_id="<id>")
+memory = LongTermMemory(await async_long_term_store(), actor_key(user_email, salt="my-agent"))
+tools = [*my_tools, *await mcp.langchain_tools([mcp.system_service("dbsql")]), *memory_tools(memory)]
 
-catalog = MCPCatalogClient()
-catalog.set_client(client)
-catalog.register_server(
-    managed_functions_server("{catalog}", "{schema}", wc.config.host),
-)
-catalog.discover_tools()                           # populates via list_tools RPC
-
-registry = SkillRegistry()
-catalog.sync_to_skill_registry(registry)
-# Every MCP tool is now callable as a framework skill.
+agent = build_agent(tools, SYSTEM_PROMPT, model="main.agents.agent_llm",
+                    checkpointer=await async_checkpointer(), require_approval={"create_ticket": True})
+turn = await run_turn(agent, "Open a ticket for ORD-1001", thread_id)
+if turn.interrupted:                      # a human approves, possibly much later, on any replica
+    turn = await run_turn(agent, approval_command(turn.pending_approvals), thread_id)
 ```
 
-## Quickstart — external (Pattern A) agent
+`examples/support_agent.py` is a complete, runnable version, and `apps/showcase/` serves one as a
+Databricks App with a chat, an approval card and a memory panel.
 
-For an agent running outside Databricks with service principal credentials
-(`DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET`, `DATABRICKS_HOST` in env):
+### 3. Or start from Agent Bricks
+
+Agent Bricks runs code-first LangGraph agents as Databricks Apps with a managed Session Store,
+UC trace storage and on-behalf-of-user tools. `templates/agentbricks_langgraph/` adds this
+backend to a project generated with `agentbricks init`: the gateway model service, Lakebase
+long-term memory, gateway MCP services, root-span outputs and the quality gate.
+
+### 4. Or connect an external runtime (Pattern A)
 
 ```python
-from framework.mcp_auth import auto_select_auth
-from framework.mcp_client import DatabricksMCPClient
+from framework.adapters.external import DatabricksBackend
+from framework.tracing import AgentContext
 
-auth = auto_select_auth()                          # picks SP M2M from env
-client = DatabricksMCPClient(auth=auth)
-# ... same catalog / discover / invoke flow as above
+backend = DatabricksBackend(AgentContext(id="planner", origin="external", framework="custom"))
+with backend.turn({"question": q}, inbound_headers=request.headers) as span:
+    answer = backend.chat([{"role": "user", "content": q}]).text
+    span.set_outputs(answer)
 ```
 
-## Publish a skill as a UC Function
+The runtime authenticates as a service principal (OAuth M2M or workload identity federation) and
+joins its own distributed trace through `traceparent`. See
+[`docs/external_runtimes.md`](docs/external_runtimes.md). DSPy programs use
+`framework.adapters.dspy.gateway_lm()` as their `dspy.LM`.
 
-Any skill deployed behind a Model Serving endpoint can be published as a
-Unity Catalog Function — and will automatically be discoverable as an MCP
-tool via the managed Functions MCP endpoint.
-
-```python
-from databricks.sdk import WorkspaceClient
-from framework.reference_uc_bindings import vector_search_binding
-from framework.uc_function_publisher import publish_skill
-
-binding = vector_search_binding(
-    catalog="{catalog}",
-    schema="{schema}",
-    serving_endpoint="https://{workspace-host}/serving-endpoints/{endpoint-name}/invocations",
-)
-fq = publish_skill(binding, WorkspaceClient(), sql_warehouse_id="{warehouse-id}")
-# => "{catalog}.{schema}.vector_search"
-```
-
-See [`docs/uc_function_publishing.md`](./docs/uc_function_publishing.md)
-for the full service-mode deployment model.
-
-## Evaluation
-
-Baseline MLflow GenAI evaluation:
+## Evaluate and monitor
 
 ```bash
-python scripts/build_eval_dataset.py
-python scripts/run_mlflow_eval.py
+python scripts/run_gate.py --agent examples.support_agent:predict --cases examples/eval_cases.json
+make gate PROFILE=<profile>          # same gate as a serverless job
+make monitoring PROFILE=<profile>    # code scorers on every trace, judges on a sample
 ```
 
-Custom-judge assessment (format compliance, latency threshold,
-groundedness) alongside MLflow scorers:
+Code scorers (tool failures, tool count, latency objective, empty answers, invented IDs, routing
+accuracy) are free and deterministic. LLM judges cover safety, relevance, PII, tool-call quality,
+correctness and your guidelines. See
+[`docs/evaluation_and_monitoring.md`](docs/evaluation_and_monitoring.md).
+
+## Repository layout
+
+```
+framework/                  the package (one module per capability)
+  config.py llm.py mcp.py memory.py retrieval.py tracing.py grants.py
+  skills.py catalog.py uc_publish.py router/
+  evaluation/               code_scorers, judges, gate, monitoring
+  adapters/                 langgraph, dspy, external
+databricks.yml resources/   bundle: backend, jobs, app
+apps/showcase/              FastAPI app: LangGraph agent, approval card, memory panel
+templates/agentbricks_langgraph/   overlay for an `agentbricks init` project
+examples/                   support agent and its evaluation set
+scripts/                    smoke_test, run_gate, start_monitoring, grant_app_access, run_routing_eval
+tests/unit/                 unit tests, no workspace needed
+docs/                       capability guides
+```
+
+Guides: [Unity Gateway](docs/unity_gateway.md), [MCP](docs/mcp_integration.md),
+[memory](docs/memory.md), [evaluation and monitoring](docs/evaluation_and_monitoring.md),
+[observability tags](docs/observability_tags.md), [UC function publishing](docs/uc_function_publishing.md),
+[skills and routing](docs/routing_architecture.md), [external runtimes](docs/external_runtimes.md).
+
+## Upgrading from 0.x
+
+Version 1.0 replaces the custom implementations with the official Databricks components. There are
+no compatibility shims.
+
+| 0.x | 1.0 |
+|---|---|
+| `fm_agent_utils.FmAgentClient` (serving endpoint, Llama 3.3) | `llm.chat` / `gateway_client` / `chat_model` on a Unity Gateway model service |
+| `lakebase_utils.LakebaseMemoryStore` (password fallback, user probing) | `memory.lakebase_pool`, `checkpointer`, `LongTermMemory` (OAuth only) |
+| `langgraph_adapter.LakebaseCheckpointer`, `DatabricksChatModel` | `databricks_langchain` `CheckpointSaver` and `ChatDatabricks` via `memory` and `llm` |
+| `mcp_client`, `mcp_auth`, `mcp_servers`, `mcp_catalog_utils` | `framework.mcp` on `databricks-mcp`, with Unity Gateway MCP services |
+| `vector_search_utils` (fixed columns) | `retrieval.search` (your columns) and `retrieval.retriever_tool` |
+| `judge_hooks` (offline only) | `evaluation`: code scorers, MLflow 3 judges, gate, production monitoring |
+| `uc_function_publisher` (token in a Python body) | `uc_publish` (SQL function over a UC HTTP connection) |
+| `skill_registry`, `unified_catalog` | `skills` (typed tool args) and `catalog.build_tool_catalog` |
+| Streamlit app with a vendored copy of the package | FastAPI app deployed by the bundle, same package |
+
+## Verified
+
+`make smoke` passed against a Databricks workspace on 2026-12-03 with `databricks-sdk` 0.172,
+`mlflow` 3.18, `databricks-langchain` 0.23, `databricks-mcp` 0.9.2 and `langchain` 1.5.
+
+## Development
 
 ```bash
-python scripts/build_assessment_dataset.py
-python scripts/run_assessment.py
+make install && make lint && make test     # unit tests need no workspace
 ```
 
-Routing accuracy regression against expected skill mappings:
-
-```bash
-python scripts/run_routing_eval.py
-```
-
-Custom judges implement the `JudgeClient` protocol in
-`framework/judge_hooks.py`. Add domain-specific judges by implementing
-`name` and `evaluate(JudgeInput) -> JudgeVerdict`. See
-[`docs/mlflow_judging_guidelines.md`](./docs/mlflow_judging_guidelines.md)
-for patterns.
-
-## Observability
-
-Every framework primitive emits a stable set of MLflow trace tags so
-dashboards and monitoring tools can attribute cost, latency, and quality:
-
-- `agent.*` — caller identity
-- `routing.*` — router decisions
-- `skill.*` — skill execution
-- `mcp.*` — MCP tool invocations
-
-Full contract in
-[`docs/observability_tags.md`](./docs/observability_tags.md).
-
-## Databricks Runtime Guidance
-
-- Build and test for **Databricks Serverless** and the latest supported
-  DBR.
-- Use Databricks SDK APIs and SQL interfaces to keep logic portable.
-- Treat retrieval, memory, MCP, and tracing as backend capabilities that
-  are independent of the agent framework choice.
-
-## Goal
-
-A repeatable pattern where teams innovate on agent UX and orchestration
-while relying on Databricks for scalable, governed AI infrastructure —
-with every tool invocation, regardless of surface (skill / UC Function /
-MCP), governed by Unity Catalog and observable through MLflow.
+Installs go through your configured package index. CI runs lint, the unit tests and the routing
+regression on Python 3.11 and 3.12.

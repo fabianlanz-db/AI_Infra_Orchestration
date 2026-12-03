@@ -14,7 +14,7 @@ from framework.router._core import (
     RoutingDecision,
     tagged,
 )
-from framework.skill_registry import SkillDefinition, keyword_score
+from framework.skills import SkillDefinition, keyword_score
 
 
 def _elapsed_ms(start: float) -> int:
@@ -24,8 +24,8 @@ def _elapsed_ms(start: float) -> int:
 class RuleBasedRouter:
     """Keyword/pattern router. Rules map regex patterns to ``(skill, confidence)``.
 
-    Rules may be passed as 2-tuples ``(pattern, skill)`` — confidence defaults
-    to ``default_rule_confidence`` — or 3-tuples ``(pattern, skill, confidence)``
+    Rules may be passed as 2-tuples ``(pattern, skill)``, where confidence defaults
+    to ``default_rule_confidence``, or 3-tuples ``(pattern, skill, confidence)``
     for fine-grained control so ambiguous rules don't block downstream tiers.
     First match wins.
     """
@@ -80,7 +80,7 @@ class RuleBasedRouter:
 class LexicalRouter:
     """Skill-description similarity router using keyword overlap scoring.
 
-    This is lexical (bag-of-words term overlap), not semantic — use
+    This is lexical (bag-of-words term overlap), not semantic; use
     ``EmbeddingRouter`` for true semantic matching via an embedding model.
     """
 
@@ -132,10 +132,6 @@ class LexicalRouter:
         return True, "LexicalRouter active"
 
 
-# Back-compat alias. Old code and docs referenced ``SemanticRouter``; keep it
-# resolving to the lexical implementation until callers migrate.
-SemanticRouter = LexicalRouter
-
 
 class EmbeddingRouter:
     """True semantic router using an embedding model for query/skill similarity.
@@ -161,7 +157,7 @@ class EmbeddingRouter:
     def _cosine(a: list[float], b: list[float]) -> float:
         if not a or not b:
             return 0.0
-        dot = sum(x * y for x, y in zip(a, b))
+        dot = sum(x * y for x, y in zip(a, b, strict=False))
         na = sum(x * x for x in a) ** 0.5
         nb = sum(y * y for y in b) ** 0.5
         if na == 0 or nb == 0:
@@ -215,33 +211,43 @@ class EmbeddingRouter:
 
 
 class LLMRouter:
-    """LLM-based router using an FM endpoint for intent classification."""
+    """LLM router: asks a Unity Gateway model service to pick the skill.
 
-    def __init__(self, fm_client: Any, tier_name: str = "llm") -> None:
-        self._fm = fm_client
+    ``chat`` is any callable ``(messages) -> object with .text``; it defaults to
+    ``framework.llm.chat`` on the configured model service.
+    """
+
+    def __init__(self, chat: Any = None, model: str | None = None, tier_name: str = "llm") -> None:
+        self._chat = chat
+        self._model = model
         self.tier_name = tier_name
+
+    def _complete(self, messages: list[dict[str, str]]) -> str:
+        if self._chat is not None:
+            return self._chat(messages).text
+        from framework.llm import chat
+
+        return chat(messages, model=self._model, temperature=0.0).text
 
     def route(self, query: str, context: RoutingContext) -> RoutingDecision:
         start = time.perf_counter()
         skills = context.available_skills
         skill_catalog = "\n".join(
-            f"- {s.name}: {s.description} (tags: {', '.join(s.tags)})"
-            for s in skills
+            f"- {s.name}: {s.description} (tags: {', '.join(s.tags)})" for s in skills
         )
-        system_prompt = (
-            "You are a routing agent. Given a user query and available skills, "
-            "select the best skill to handle the query. Respond with ONLY valid JSON: "
-            '{"skill_name": "...", "confidence": 0.0-1.0, "rationale": "...", "parameters": {}}'
-        )
-        user_prompt = (
-            f"Available skills:\n{skill_catalog}\n\nUser query: {query}\n\n"
-            "Select the best skill and return JSON."
-        )
-        response = self._fm.generate(
-            system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.0,
-        )
+        messages = [
+            {"role": "system", "content": (
+                "You are a routing agent. Given a user query and available skills, select the best "
+                "skill to handle the query. Respond with ONLY valid JSON: "
+                '{"skill_name": "...", "confidence": 0.0-1.0, "rationale": "...", "parameters": {}}'
+            )},
+            {"role": "user", "content": (
+                f"Available skills:\n{skill_catalog}\n\nUser query: {query}\n\n"
+                "Select the best skill and return JSON."
+            )},
+        ]
         return tagged(
-            self._parse_response(response.text, skills, _elapsed_ms(start)),
+            self._parse_response(self._complete(messages), skills, _elapsed_ms(start)),
             self.tier_name,
         )
 
@@ -274,6 +280,10 @@ class LLMRouter:
             )
 
     def health(self) -> tuple[bool, str]:
-        return self._fm.health()
+        if self._chat is not None:
+            return True, "LLMRouter active (custom chat)"
+        from framework.llm import health
+
+        return health(self._model)
 
 

@@ -7,8 +7,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from framework.mlflow_tracing_utils import set_routing_tags
-from framework.skill_registry import SkillDefinition
+from framework.skills import SkillDefinition
+from framework.tracing import set_routing_tags
 
 
 @dataclass
@@ -35,18 +35,18 @@ class RoutingDecision:
 
 @runtime_checkable
 class RouterClient(Protocol):
-    """Adapter contract for routers — select the best skill for a query.
+    """Adapter contract for routers: select the best skill for a query.
 
     Implementations receive a ``RoutingContext`` whose fields are used by
     different routers to varying degrees:
 
-    * ``available_skills`` — REQUIRED for semantic/lexical/LLM routers. Rule-
+    * ``available_skills``: REQUIRED for semantic/lexical/LLM routers. Rule-
       based routers ignore it.
-    * ``session_id`` — surfaced to routers that score by conversational state.
+    * ``session_id``: surfaced to routers that score by conversational state.
       Currently unused by the reference implementations but reserved.
-    * ``conversation_history`` — consumed by routers that condition on prior
+    * ``conversation_history``: consumed by routers that condition on prior
       turns (e.g. a stateful LLM router). Reference routers ignore it.
-    * ``metadata`` — free-form dict for experimental signals (e.g. user tier,
+    * ``metadata``: free-form dict for experimental signals (e.g. user tier,
       tenant flags). Reference routers ignore it.
 
     A conforming router MUST return a ``RoutingDecision`` with ``confidence``

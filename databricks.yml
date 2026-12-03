@@ -1,0 +1,54 @@
+# Databricks Asset Bundle for the agentic backend.
+# Deploys the shared backend an agent runtime plugs into: a Unity Catalog schema, a Unity Gateway
+# model service, a Lakebase project for memory, a trace experiment, the quality-gate and
+# monitoring jobs, and the showcase app. Set the variables for your workspace with --var, or in
+# .databricks/bundle/<target>/variable-overrides.json (not committed).
+bundle:
+  name: ai-infra-orchestration
+
+include:
+  - resources/*.yml
+
+# The app folder gets a copy of framework/ at build time (gitignored, so include it explicitly).
+sync:
+  include:
+    - apps/showcase/framework/**
+
+artifacts:
+  framework:
+    type: whl
+    build: uv build --wheel
+    path: .
+
+variables:
+  catalog:
+    description: Unity Catalog catalog for the agent's assets
+  schema:
+    description: Schema for the agent's assets (model service, functions, trace tables)
+    default: ai_infra_orchestration
+  lakebase_project:
+    description: Lakebase Autoscaling project for agent memory
+    default: ai-infra-orchestration
+  warehouse_id:
+    description: SQL warehouse for UC trace search, monitoring and UC function publishing
+  primary_model:
+    description: Foundation model behind the agent's model service
+    default: system.ai.databricks-claude-sonnet-5-5
+  fallback_model:
+    description: Fallback model when the primary is unavailable or rate-limited
+    default: system.ai.databricks-claude-haiku-5-5
+  embedding_endpoint:
+    description: Embedding endpoint for semantic memory and skill discovery
+    default: databricks-gte-large-en
+  mcp_services:
+    description: Comma-separated Unity Gateway MCP services the showcase agent may use
+    default: system.ai.dbsql
+
+targets:
+  dev:
+    mode: development
+    default: true
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Shared/.bundle/${bundle.name}/${bundle.target}

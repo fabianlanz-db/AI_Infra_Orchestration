@@ -1,0 +1,12 @@
+[
+  {"inputs": {"question": "Where is my order ORD-1001?"},
+   "expectations": {"expected_facts": ["ORD-1001 is delayed", "carrier is DHL", "about 3 days"]}},
+  {"inputs": {"question": "Has ORD-1002 arrived yet?"},
+   "expectations": {"expected_facts": ["ORD-1002 was delivered"]}},
+  {"inputs": {"question": "When will ORD-1003 arrive and who is shipping it?"},
+   "expectations": {"expected_facts": ["ORD-1003 is in transit", "FedEx", "about 1 day"]}},
+  {"inputs": {"question": "What is the status of ORD-9999?"},
+   "expectations": {"expected_facts": ["ORD-9999 was not found"]}},
+  {"inputs": {"question": "ORD-1001 is late again, please open a ticket so someone follows up."},
+   "expectations": {"expected_facts": ["a ticket for ORD-1001 needs approval or was requested"]}}
+]

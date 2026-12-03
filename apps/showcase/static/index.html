@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Infra Orchestration showcase</title>
+<style>
+  :root { --ink:#1b1f24; --muted:#5f6b7a; --line:#dde3ea; --bg:#f6f8fa; --accent:#ff3621; --ok:#1f7a4d; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:14px 24px; background:#fff; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:baseline; }
+  header h1 { font-size:17px; margin:0; } header span { color:var(--muted); font-size:13px; }
+  main { display:grid; grid-template-columns: minmax(0,2fr) minmax(280px,1fr); gap:16px; padding:16px 24px; }
+  section { background:#fff; border:1px solid var(--line); border-radius:8px; padding:16px; }
+  h2 { font-size:14px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 12px; }
+  #log { height:56vh; overflow:auto; display:flex; flex-direction:column; gap:10px; }
+  .msg { padding:10px 12px; border-radius:8px; white-space:pre-wrap; max-width:90%; }
+  .user { align-self:flex-end; background:#e8f0fe; } .agent { background:var(--bg); }
+  .meta { color:var(--muted); font-size:12px; margin-top:4px; }
+  .approval { border:1px solid var(--accent); background:#fff6f4; }
+  form { display:flex; gap:8px; margin-top:12px; } input[type=text] { flex:1; padding:10px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  button { padding:8px 14px; border-radius:6px; border:1px solid var(--line); background:#fff; cursor:pointer; font:inherit; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .fact { border-bottom:1px solid var(--line); padding:8px 0; display:flex; gap:8px; justify-content:space-between; }
+  .cat { font-size:12px; color:var(--muted); } code, pre { font-size:12px; background:var(--bg); padding:8px; border-radius:6px; display:block; overflow:auto; }
+  .status { font-size:13px; color:var(--ok); }
+</style>
+</head>
+<body>
+<header><h1>AI Infra Orchestration</h1><span id="cfg">Loading backend…</span></header>
+<main>
+  <section>
+    <h2>Agent</h2>
+    <div id="log"></div>
+    <form id="chat"><input id="q" type="text" autocomplete="off"
+      placeholder="Try: I look after the Berlin site, please remember that. Then: open a P2 ticket to check the backup job."><button class="primary">Send</button></form>
+  </section>
+  <section>
+    <h2>Memory <span class="status" id="memstatus"></span></h2>
+    <div id="facts"></div>
+    <details style="margin-top:12px"><summary>Check this memory in Lakebase</summary><pre id="sql"></pre></details>
+    <h2 style="margin-top:20px">Observability</h2>
+    <p id="traces">Every turn is one MLflow trace with tool spans, scored by code scorers and LLM judges.</p>
+  </section>
+</main>
+<script>
+let thread = null;
+const $ = (id) => document.getElementById(id);
+function add(cls, text, meta) {
+  const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text || '';
+  if (meta) { const m = document.createElement('div'); m.className = 'meta'; m.textContent = meta; d.appendChild(m); }
+  $('log').appendChild(d); $('log').scrollTop = 1e9; return d;
+}
+async function api(path, opts) {
+  const r = await fetch(path, {headers: {'Content-Type': 'application/json'}, ...opts});
+  if (!r.ok) throw new Error(await r.text()); return r.json();
+}
+function render(res) {
+  thread = res.thread_id;
+  const meta = (res.tools.length ? 'tools: ' + res.tools.join(', ') : 'no tools') + (res.trace_id ? ' · trace ' + res.trace_id.split('/').pop().slice(0, 12) : '');
+  if (res.pending.length) {
+    const card = add('agent approval', 'Approval needed:\n' + res.pending.map(p => `${p.name}(${JSON.stringify(p.args)})`).join('\n'), meta);
+    const bar = document.createElement('div'); bar.style.marginTop = '8px';
+    for (const decision of ['approve', 'reject']) {
+      const b = document.createElement('button'); b.textContent = decision[0].toUpperCase() + decision.slice(1);
+      if (decision === 'approve') b.className = 'primary';
+      b.onclick = async () => { bar.remove(); render(await api('/api/v1/approve', {method: 'POST',
+        body: JSON.stringify({thread_id: thread, pending: res.pending.length, decision})})); };
+      bar.appendChild(b); bar.append(' ');
+    }
+    card.appendChild(bar);
+  } else add('agent', res.answer, meta);
+  loadMemory();
+}
+$('chat').onsubmit = async (e) => {
+  e.preventDefault(); const q = $('q').value.trim(); if (!q) return; $('q').value = ''; add('user', q);
+  const wait = add('agent', 'Thinking…');
+  try { const res = await api('/api/v1/chat', {method: 'POST', body: JSON.stringify({message: q, thread_id: thread})}); wait.remove(); render(res); }
+  catch (err) { wait.textContent = 'Error: ' + err.message; }
+};
+async function loadMemory() {
+  const m = await api('/api/v1/memory'); $('facts').innerHTML = ''; $('sql').textContent = m.inspect_sql;
+  $('memstatus').textContent = '· Connected to Lakebase (' + m.lakebase_project + ')';
+  if (!m.rows.length) $('facts').textContent = 'Nothing saved yet. Tell the agent something about you.';
+  for (const r of m.rows) {
+    const row = document.createElement('div'); row.className = 'fact';
+    row.innerHTML = '<div><div class="cat"></div><div class="txt"></div></div>';
+    row.querySelector('.cat').textContent = r.category; row.querySelector('.txt').textContent = r.fact;
+    const b = document.createElement('button'); b.textContent = 'Forget';
+    b.onclick = async () => { await api('/api/v1/memory?fact=' + encodeURIComponent(r.fact), {method: 'DELETE'}); loadMemory(); };
+    row.appendChild(b); $('facts').appendChild(row);
+  }
+}
+api('/api/v1/config').then(c => {
+  $('cfg').textContent = 'Model service ' + c.model_service + ' · Lakebase ' + c.lakebase_project + (c.mcp_tools.length ? ' · MCP: ' + c.mcp_tools.join(', ') : '');
+  if (c.traces_url) $('traces').innerHTML += ' <a target="_blank" href="' + c.traces_url + '">Open traces</a>';
+});
+loadMemory();
+</script>
+</body>
+</html>

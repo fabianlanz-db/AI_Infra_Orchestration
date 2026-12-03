@@ -1,140 +1,51 @@
-# Routing, Skill Registry & MCP Catalog Architecture
+# Skills and routing
 
-## Overview
+Most agents let the model pick tools, and for those `framework.adapters.langgraph.build_agent` is
+all you need. Explicit routing is for the cases where you want a deterministic, cheap and auditable
+dispatch step in front of the model, for example a gateway service that sends each request to one
+of several specialised agents or skills.
 
-The routing layer extends the AI Orchestration framework with skill discovery, intent-based routing, and MCP tool aggregation. All components follow the existing Protocol-based design so any agent runtime can plug in.
+## Skills
 
-```text
-User Query
-  |
-  v
-+------------------+     +-------------------+     +-------------------+
-| Router           | --> | Skill Registry    | --> | Skill Execution   |
-| (Composite)      |     | (discover/get)    |     | (SkillClient)     |
-+------------------+     +-------------------+     +-------------------+
-  |                         |                          |
-  | rules/semantic/LLM     | native + MCP skills      | Vector Search
-  |                         |                          | FM Endpoint
-  v                         v                          | Lakebase Memory
-+------------------+     +-------------------+         | Custom skills
-| MLflow Tracing   |     | MCP Catalog       |         |
-| (routing spans)  |     | (managed/custom/  |     +-------------------+
-+------------------+     |  external servers) |     | RoutedTurnResult  |
-                          +-------------------+     +-------------------+
-```
+`framework.skills` defines the contract every skill satisfies (`name`, `definition`,
+`execute(SkillInput) -> SkillResult`, `health()`), a `FunctionSkill` that wraps any Python function,
+and a `SkillRegistry`.
 
-## Skill Registry
+`SkillDefinition.input_schema` is a JSON Schema object. It drives typed tool arguments
+(`to_langchain_tool`, `registry_tools`), DSPy tools (`adapters.dspy.skill_tools`) and UC function
+parameters (`uc_publish.binding_from_definition`), so a skill is declared once and used everywhere.
 
-**Module**: `framework/skill_registry.py`
+Discovery (`registry.discover(query)`) scores keyword overlap by default; configure an embedder
+(`skills.databricks_embedder()`) for semantic discovery on a Databricks embedding endpoint.
 
-### Protocols
+## Routers
 
-- `SkillClient` — contract for all skills: `name`, `definition`, `execute(SkillInput) -> SkillResult`, `health()`
-- `SkillDefinition` — metadata: name, description, version, tags, input/output schemas, source
-
-### Reference Skills
-
-| Skill | Wraps | Tags |
-|-------|-------|------|
-| `VectorSearchSkill` | `VectorSearchClient.retrieve()` | retrieval, rag, search |
-| `MemoryReadSkill` | `LakebaseMemoryStore.read()` | memory, session |
-| `MemoryWriteSkill` | `LakebaseMemoryStore.write()` | memory, write |
-| `GenerateSkill` | `FmAgentClient.generate()` | generation, llm |
-
-### Discovery
-
-The registry supports keyword-based discovery via `discover(query, top_k)`. Skills are scored by term overlap between the query and the skill's name, description, and tags.
-
-## MCP Catalog
-
-**Module**: `framework/mcp_catalog_utils.py`
-
-### Server Types
-
-| Type | Description |
-|------|-------------|
-| **managed** | Databricks-provided MCP servers |
-| **custom** | User-deployed MCP servers on Databricks infrastructure |
-| **external** | Third-party MCP servers running outside Databricks |
-
-### Operations
-
-- `register_server(config)` — add a server
-- `sync_from_mcp_json(path)` — import from `.cursor/mcp.json`
-- `list_tools(server_name?)` — discover tools across servers
-- `sync_to_skill_registry(registry)` — bridge MCP tools as `source="mcp"` skills
-
-## Router
-
-**Module**: `framework/router.py`
-
-### Router Implementations
-
-| Router | Strategy | Latency | Best For |
-|--------|----------|---------|----------|
-| `RuleBasedRouter` | Regex pattern matching | ~0ms | Known, deterministic intents |
-| `SemanticRouter` | Keyword similarity scoring | ~1ms | Flexible intent matching |
-| `LLMRouter` | FM endpoint classification | ~500-2000ms | Complex/ambiguous queries |
-| `CompositeRouter` | Cascading tiers | Varies | Production (recommended) |
-
-### CompositeRouter Configuration
+| Router | How it decides | Latency | Use for |
+|---|---|---|---|
+| `RuleBasedRouter` | Regex rules, first match wins | under 1 ms | Known intents, compliance routes |
+| `LexicalRouter` | Term overlap with name, description, tags | about 1 ms | Cheap fallback |
+| `EmbeddingRouter` | Cosine similarity of embeddings | one embedding call | Paraphrased intents |
+| `LLMRouter` | A Unity Gateway model service picks the skill | one LLM call | Ambiguous requests |
+| `CompositeRouter` | Tries tiers in order, each with a minimum confidence | sum of tiers tried | Production |
 
 ```python
+from framework.router import CompositeRouter, EmbeddingRouter, LLMRouter, RuleBasedRouter, run_routed_turn
+from framework.skills import databricks_embedder
+
 router = CompositeRouter()
-router.add_tier(RuleBasedRouter(rules=[...]), min_confidence=0.9)
-router.add_tier(SemanticRouter(), min_confidence=0.4)
-router.add_tier(LLMRouter(fm_client), min_confidence=0.3)
+router.add_tier(RuleBasedRouter(rules=[(r"\bticket\b", "create-ticket")]), min_confidence=0.9)
+router.add_tier(EmbeddingRouter(databricks_embedder()), min_confidence=0.5)
+router.add_tier(LLMRouter(), min_confidence=0.3)
+
+turn = run_routed_turn(query, session_id, router, registry, agent_context=ctx)
 ```
 
-Each tier returns a `RoutingDecision` with a confidence score. If confidence >= threshold, routing stops. Otherwise, the next tier is tried.
+`run_routed_turn` produces one MLflow trace with `routing.*`, `skill.*` and `agent.*` tags and the
+skill's answer as the root output, and returns W3C trace headers for downstream calls.
 
-### Orchestration
+## Evaluating routing
 
-`run_routed_turn()` combines routing + execution + memory + tracing:
-
-```
-query -> route(query, context) -> registry.get(skill) -> skill.execute(input) -> memory.write -> trace
-```
-
-## DSPy Adapter
-
-**Module**: `framework/dspy_adapter.py` (optional dependency)
-
-| Adapter | DSPy Interface | Databricks Backend |
-|---------|---------------|-------------------|
-| `DatabricksLM` | Language model | FM serving endpoint |
-| `DatabricksRetriever` | Retriever | Vector Search |
-| `SkillAsTool` | Tool | Any SkillClient |
-| `LakebaseMemoryModule` | Module | Lakebase memory |
-
-## LangGraph Adapter
-
-**Module**: `framework/langgraph_adapter.py` (optional dependency)
-
-| Adapter | LangGraph Interface | Databricks Backend |
-|---------|-------------------|-------------------|
-| `LakebaseCheckpointer` | Checkpoint saver | Lakebase (PostgreSQL) |
-| `skill_as_langchain_tool` | BaseTool | Any SkillClient |
-| `DatabricksChatModel` | Chat model | FM serving endpoint |
-
-## Evaluation
-
-Routing accuracy is evaluated using `RoutingJudge` which compares actual vs. expected skill selections:
-
-```bash
-python scripts/run_routing_eval.py
-```
-
-The judge integrates with the existing `JudgeClient` protocol and can be included in MLflow evaluation suites via `make_mlflow_scorer(RoutingJudge())`.
-
-## Decision Guide
-
-| Scenario | Use |
-|----------|-----|
-| Fixed, known intents | `RuleBasedRouter` only |
-| Flexible discovery with low latency | `SemanticRouter` |
-| Complex queries, high accuracy needed | `LLMRouter` |
-| Production deployment | `CompositeRouter` (rules + semantic + LLM) |
-| DSPy program needs Databricks | `dspy_adapter` |
-| LangGraph graph needs checkpointing | `langgraph_adapter` with `LakebaseCheckpointer` |
-| External agent needs tool catalog | `build_external_skill_catalog_payload()` |
+* Offline, in CI: `python scripts/run_routing_eval.py --min_accuracy 0.8` routes a labelled set with
+  stub skills and fails below the threshold.
+* On real traces: the `routing_accuracy` code scorer compares the `routing.chosen_skill` tag with
+  `expectations.expected_skill` inside `mlflow.genai.evaluate`.

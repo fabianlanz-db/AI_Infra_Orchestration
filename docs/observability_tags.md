@@ -1,15 +1,19 @@
-# Observability Tag Schema
+# Observability tag schema
 
 Stable contract for MLflow trace tags emitted by the framework. Downstream
 consumers (observability dashboards, evaluation jobs, monitoring tools)
 can rely on these keys and values being consistent across versions.
 
 All tags are attached at **trace level** via `mlflow.update_current_trace`,
-not span level — most dashboard tools query at trace granularity.
+not span level, because most dashboard tools query at trace granularity.
 
-Tagging is **best-effort**: when no active trace is present or the MLflow
-backend is unreachable, tag helpers log at `DEBUG` and return silently.
-Tagging will not block business logic.
+Tagging is **best-effort**: outside an active span the helpers do nothing, and
+when the MLflow backend is unreachable they log at `DEBUG` and return. Tagging
+never blocks business logic.
+
+Besides tags, every turn records its request and final answer on the root span
+(`framework.tracing.set_turn_io`, `TurnOutput`), which is what judges, monitors
+and the Traces UI read.
 
 ## Namespaces
 
@@ -20,7 +24,7 @@ Tagging will not block business logic.
 | `skill.*`  | Skill execution metadata                             |
 | `mcp.*`    | MCP tool invocation metadata                         |
 
-## `agent.*` — caller identity
+## `agent.*`: caller identity
 
 Emitted by `set_agent_tags(AgentContext)` and `with_agent_context(...)`.
 
@@ -28,17 +32,17 @@ Emitted by `set_agent_tags(AgentContext)` and `with_agent_context(...)`.
 |-------------------|----------|-----------------------------------------------------------------|
 | `agent.id`        | string   | Stable identifier chosen by the caller                          |
 | `agent.origin`    | string   | `internal` (in-workspace) or `external` (Pattern A)             |
-| `agent.framework` | string   | `dspy` / `langgraph` / `openapi` / `custom` / ...               |
+| `agent.framework` | string   | `langgraph` / `dspy` / `agentbricks` / `openai` / `custom` / ... |
 | `agent.version`   | string   | Semver-ish; defaults to `0.0.0`                                 |
 | `agent.principal` | string   | User or service principal; omitted if unknown                   |
 
-Propagation across service boundaries uses these HTTP headers:
+Propagation across service boundaries uses the W3C `traceparent` header (the
+callee continues the caller's trace with `framework.tracing.continue_trace`)
+plus these identity headers, built by `outbound_headers(ctx)`:
 
-`x-agent-id` · `x-agent-origin` · `x-agent-framework` · `x-agent-version` · `x-agent-principal`
+`x-agent-id`, `x-agent-origin`, `x-agent-framework`, `x-agent-version`, `x-agent-principal`
 
-alongside the existing `x-mlflow-trace-id`.
-
-## `routing.*` — router decisions
+## `routing.*`: router decisions
 
 Emitted by each router tier (`RuleBasedRouter`, `LexicalRouter`,
 `EmbeddingRouter`, `LLMRouter`). `CompositeRouter` re-tags with the
@@ -53,9 +57,9 @@ winning tier's name so the trace reflects composite-adjusted latency.
 | `routing.alternatives` | string  | Comma-separated runner-up skill names                      |
 | `routing.rationale`    | string  | Human-readable; truncated to 200 chars                     |
 
-## `skill.*` — skill execution
+## `skill.*`: skill execution
 
-Emitted by `run_routed_turn` after successful skill execution.
+Emitted by `run_routed_turn` after skill execution.
 
 | Key                 | Type   | Values / notes                                         |
 |---------------------|--------|--------------------------------------------------------|
@@ -64,18 +68,19 @@ Emitted by `run_routed_turn` after successful skill execution.
 | `skill.version`     | string | From `SkillDefinition.version`                         |
 | `skill.latency_ms`  | int    | From `SkillResult.latency_ms`                          |
 
-## `mcp.*` — MCP tool invocations
+## `mcp.*`: MCP tool invocations
 
-Emitted by `DatabricksMCPClient.ainvoke_tool` on every MCP tool call.
+Emitted by `framework.mcp.call_tool` on every direct MCP tool call. Tools
+called by a LangGraph agent appear as TOOL spans instead.
 
 | Key               | Type   | Values / notes                                                       |
 |-------------------|--------|----------------------------------------------------------------------|
-| `mcp.server`      | string | Logical server name as registered in `MCPCatalogClient`             |
-| `mcp.server_type` | string | `managed` / `external` / `custom`                                    |
+| `mcp.server`      | string | Server name (`MCPServer.name`)                                       |
+| `mcp.server_type` | string | `gateway` / `functions` / `ai_search` / `external` / `custom`        |
 | `mcp.server_url`  | string | Actual HTTPS URL invoked (useful for pivoting by endpoint)           |
 | `mcp.tool`        | string | Tool name on the server                                              |
-| `mcp.latency_ms`  | int    | Wall-clock from session-enter through call_tool return               |
-| `mcp.auth_mode`   | string | `u2m` / `m2m` / `pat` / `byo`                                        |
+| `mcp.latency_ms`  | int    | Wall-clock time of the call                                          |
+| `mcp.auth_mode`   | string | `u2m` / `m2m` / `pat`                                                |
 
 ## Compatibility guarantees
 
@@ -84,9 +89,9 @@ breaking change and will be called out in release notes.
 
 ## Downstream consumers
 
-Dashboards and monitoring tools that read MLflow traces from the tracking
-backend (via the MLflow API or Databricks system tables such as
-`system.mlflow.runs_latest`) can filter and aggregate on these tags to:
+Traces stored in Unity Catalog land in OpenTelemetry tables in your schema
+(`<prefix>_otel_spans`, `_otel_logs`, ...), so these tags can be queried in SQL,
+in AI/BI dashboards and by Genie, next to `mlflow.search_traces`. Use them to:
 
 - Attribute cost and latency to specific agents (`agent.id`, `agent.framework`)
 - Compare router-tier hit rates (`routing.tier`, `routing.confidence`)

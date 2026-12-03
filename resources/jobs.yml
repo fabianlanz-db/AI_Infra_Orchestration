@@ -1,0 +1,53 @@
+# Evaluation gate and production monitoring as serverless jobs.
+resources:
+  jobs:
+    quality_gate:
+      name: "[ai-infra] Agent quality gate"
+      description: >
+        Evaluates the agent with MLflow 3 judges and code scorers on examples/eval_cases.json and
+        fails below the thresholds. Point --agent at your own predict function; run it in CI before
+        deploying the agent.
+      tasks:
+        - task_key: evaluate
+          environment_key: agent
+          spark_python_task:
+            python_file: ../scripts/run_gate.py
+            parameters:
+              - --agent
+              - examples.support_agent:predict
+              - --cases
+              - ${workspace.file_path}/examples/eval_cases.json
+              - --experiment
+              - ${resources.experiments.agent_traces.name}
+              - --model_service
+              - ${var.catalog}.${resources.schemas.agent.name}.agent_llm
+      environments:
+        - environment_key: agent
+          spec:
+            environment_version: "4"
+            dependencies:
+              - ../dist/*.whl
+              - langchain>=1.5
+              - langgraph>=1.2
+
+    start_monitoring:
+      name: "[ai-infra] Start production monitoring"
+      description: Registers and starts code scorers (every trace) and LLM judges (sampled) on the trace experiment.
+      tasks:
+        - task_key: start
+          environment_key: agent
+          spark_python_task:
+            python_file: ../scripts/start_monitoring.py
+            parameters:
+              - --experiment
+              - ${resources.experiments.agent_traces.name}
+              - --warehouse_id
+              - ${var.warehouse_id}
+              - --judge_rate
+              - "0.2"
+      environments:
+        - environment_key: agent
+          spec:
+            environment_version: "4"
+            dependencies:
+              - ../dist/*.whl

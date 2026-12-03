@@ -1,38 +1,31 @@
-"""
-Evaluate routing accuracy against expected skill mappings.
+"""Routing accuracy regression: does the router pick the expected skill?
 
-Builds an eval dataset of queries with expected skill targets, routes
-each query through a CompositeRouter, and scores routing accuracy
-using the RoutingJudge and MLflow evaluation.
+Runs offline (stub skills, rule and lexical tiers, no workspace) and exits non-zero below the
+threshold, so it can run in CI on every change to skill descriptions or routing rules. To score
+routing on real traces instead, use the `routing_accuracy` code scorer with
+`mlflow.genai.evaluate` (it reads the `routing.chosen_skill` tag).
 
-Usage:
-    python scripts/run_routing_eval.py
+    python scripts/run_routing_eval.py --min_accuracy 0.8
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from framework.judge_hooks import JudgeInput
-from framework.router import (
-    CompositeRouter,
-    LexicalRouter,
-    RoutingContext,
-    RoutingJudge,
-    RuleBasedRouter,
-)
-from framework.skill_registry import SkillRegistry
+from framework.router import CompositeRouter, LexicalRouter, RoutingContext, RuleBasedRouter  # noqa: E402
+from framework.skills import FunctionSkill, SkillDefinition, SkillRegistry  # noqa: E402
 
-EVAL_DATASET = [
-    {"query": "search for turbine maintenance alerts", "expected_skill": "vector-search"},
-    {"query": "find documents about cooling system failures", "expected_skill": "vector-search"},
-    {"query": "retrieve knowledge base entries for vibration issues", "expected_skill": "vector-search"},
-    {"query": "show me my conversation history", "expected_skill": "memory-read"},
-    {"query": "what did we discuss in the last session", "expected_skill": "memory-read"},
-    {"query": "remember what I asked about earlier", "expected_skill": "memory-read"},
+CASES = [
+    {"query": "search for turbine maintenance alerts", "expected_skill": "knowledge-search"},
+    {"query": "find documents about cooling system failures", "expected_skill": "knowledge-search"},
+    {"query": "retrieve knowledge base entries for vibration issues", "expected_skill": "knowledge-search"},
+    {"query": "show me my conversation history", "expected_skill": "memory-recall"},
+    {"query": "what did we discuss in the last session", "expected_skill": "memory-recall"},
+    {"query": "remember what I asked about earlier", "expected_skill": "memory-recall"},
     {"query": "summarize the maintenance report for unit 7", "expected_skill": "generate"},
     {"query": "explain the root cause of the thermal anomaly", "expected_skill": "generate"},
     {"query": "write a brief analysis of the sensor data trends", "expected_skill": "generate"},
@@ -40,87 +33,47 @@ EVAL_DATASET = [
 ]
 
 
-def _build_mock_registry() -> SkillRegistry:
-    """Build a registry with stub skills for evaluation (no live backends)."""
-
-    class _StubSkill:
-        def __init__(self, name: str, desc: str, tags: list[str]) -> None:
-            self._name = name
-            self._desc = desc
-            self._tags = tags
-
-        @property
-        def name(self) -> str:
-            return self._name
-
-        @property
-        def definition(self):
-            from framework.skill_registry import SkillDefinition
-            return SkillDefinition(name=self._name, description=self._desc, tags=self._tags)
-
-        def execute(self, inp):
-            from framework.skill_registry import SkillResult
-            return SkillResult(output={"stub": True}, latency_ms=0, skill_name=self._name)
-
-        def health(self):
-            return True, f"{self._name} stub"
-
-    registry = SkillRegistry()
-    registry.register(_StubSkill(
-        "vector-search", "Retrieve documents from Databricks Vector Search using hybrid matching.",
-        ["retrieval", "rag", "search", "find", "documents"],
-    ))
-    registry.register(_StubSkill(
-        "memory-read", "Read conversation history from Lakebase session memory.",
-        ["memory", "session", "history", "remember", "conversation"],
-    ))
-    registry.register(_StubSkill(
-        "generate", "Generate text using a Databricks FM serving endpoint.",
-        ["generation", "llm", "summarize", "explain", "write", "analyze"],
-    ))
-    return registry
+def registry() -> SkillRegistry:
+    reg = SkillRegistry()
+    for name, description, tags in [
+        ("knowledge-search", "Retrieve documents from an AI Search index with hybrid matching.",
+         ["retrieval", "rag", "search", "find", "documents"]),
+        ("memory-recall", "Recall what the user said or saved in earlier conversations.",
+         ["memory", "session", "history", "remember", "conversation"]),
+        ("generate", "Generate text with a Unity Gateway model service.",
+         ["generation", "llm", "summarize", "explain", "write", "analyze"]),
+    ]:
+        reg.register(FunctionSkill(SkillDefinition(name=name, description=description, tags=tags),
+                                   lambda query: {"stub": True}))
+    return reg
 
 
-def run_eval() -> dict:
-    """Run routing evaluation and return results."""
-    registry = _build_mock_registry()
-
-    router = CompositeRouter()
-    router.add_tier(RuleBasedRouter(rules=[
-        (r"\b(search|find|retrieve|documents?|knowledge)\b", "vector-search"),
-        (r"\b(history|session|remember|discussed|conversation)\b", "memory-read"),
+def router() -> CompositeRouter:
+    composite = CompositeRouter()
+    composite.add_tier(RuleBasedRouter(rules=[
+        (r"\b(search|find|retrieve|documents?|knowledge)\b", "knowledge-search"),
+        (r"\b(history|session|remember|discussed?|conversation)\b", "memory-recall"),
     ]), min_confidence=0.9)
-    router.add_tier(LexicalRouter(min_confidence=0.1), min_confidence=0.3)
+    composite.add_tier(LexicalRouter(min_confidence=0.1), min_confidence=0.3)
+    return composite
 
-    context = RoutingContext(available_skills=registry.list_skills())
-    judge = RoutingJudge()
 
+def run(min_accuracy: float) -> bool:
+    context = RoutingContext(available_skills=registry().list_skills())
+    chooser = router()
     correct = 0
-    total = len(EVAL_DATASET)
-    results = []
-
-    for case in EVAL_DATASET:
-        decision = router.route(case["query"], context)
-        verdict = judge.evaluate(JudgeInput(
-            query=case["query"], response=decision.skill_name,
-            expectations={"expected_skill": case["expected_skill"]},
-        ))
-        results.append({
-            "query": case["query"], "expected": case["expected_skill"],
-            "actual": decision.skill_name, "confidence": decision.confidence,
-            "passed": verdict.passed, "rationale": decision.rationale,
-        })
-        if verdict.passed:
-            correct += 1
-
-    accuracy = correct / total if total > 0 else 0.0
-    print(f"\nRouting Accuracy: {correct}/{total} ({accuracy:.0%})")
-    for r in results:
-        status = "PASS" if r["passed"] else "FAIL"
-        print(f"  [{status}] '{r['query'][:50]}' -> {r['actual']} (expected {r['expected']}, conf={r['confidence']:.2f})")
-
-    return {"accuracy": accuracy, "correct": correct, "total": total, "results": results}
+    for case in CASES:
+        decision = chooser.route(case["query"], context)
+        ok = decision.skill_name == case["expected_skill"]
+        correct += ok
+        print(f"  [{'PASS' if ok else 'FAIL'}] {case['query'][:50]!r} -> {decision.skill_name or '-'} "
+              f"(expected {case['expected_skill']}, confidence {decision.confidence:.2f})")
+    accuracy = correct / len(CASES)
+    print(f"Routing accuracy: {correct}/{len(CASES)} ({accuracy:.0%}), minimum {min_accuracy:.0%}")
+    return accuracy >= min_accuracy
 
 
 if __name__ == "__main__":
-    run_eval()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--min_accuracy", type=float, default=0.8)
+    sys.exit(0 if run(parser.parse_args().min_accuracy) else 1)

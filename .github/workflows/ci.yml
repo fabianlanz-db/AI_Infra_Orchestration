@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install
+        run: |
+          uv venv --python ${{ matrix.python }} .venv
+          uv pip install --python .venv -e ".[langgraph,app,dev]"
+      - name: Lint
+        run: .venv/bin/ruff check .
+      - name: Unit tests
+        run: .venv/bin/pytest -q
+      - name: Routing regression
+        run: .venv/bin/python scripts/run_routing_eval.py --min_accuracy 0.8
+      - name: Bundle definition
+        run: python -c "import yaml, glob; [yaml.safe_load(open(f)) for f in ['databricks.yml', *glob.glob('resources/*.yml')]]"
+
+  # Optional: evaluate and deploy from CI with a service principal (workload identity federation).
+  # Set DATABRICKS_HOST and DATABRICKS_CLIENT_ID as repository variables and uncomment.
+  # quality-gate:
+  #   needs: test
+  #   if: github.ref == 'refs/heads/main'
+  #   runs-on: ubuntu-latest
+  #   permissions: {id-token: write, contents: read}
+  #   env:
+  #     DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+  #     DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+  #     DATABRICKS_AUTH_TYPE: github-oidc
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: databricks/setup-cli@main
+  #     - run: databricks bundle deploy -t prod && databricks bundle run -t prod quality_gate

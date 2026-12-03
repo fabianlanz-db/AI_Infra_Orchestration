@@ -4,11 +4,9 @@ from framework.router import (
     LexicalRouter,
     LLMRouter,
     RoutingContext,
-    RoutingDecision,
     RuleBasedRouter,
-    SemanticRouter,
 )
-from framework.skill_registry import SkillDefinition
+from framework.skills import SkillDefinition
 
 
 def _skills() -> list[SkillDefinition]:
@@ -54,10 +52,6 @@ def test_lexical_router_returns_empty_when_no_overlap():
     decision = r.route("asdf qwerty", _ctx())
     assert decision.skill_name == ""
     assert decision.confidence == 0.0
-
-
-def test_semantic_router_alias_preserved():
-    assert SemanticRouter is LexicalRouter
 
 
 class _FakeEmbedder:
@@ -123,16 +117,17 @@ def test_composite_router_health_with_no_tiers():
 
 
 class _FakeFm:
+    """Stands in for framework.llm.chat: a callable taking messages, returning an object with .text."""
+
     def __init__(self, text: str) -> None:
         self._text = text
+        self.messages = None
 
-    def generate(self, system_prompt: str, user_prompt: str, temperature: float = 0.0):
+    def __call__(self, messages):
         from types import SimpleNamespace
 
+        self.messages = messages
         return SimpleNamespace(text=self._text, latency_ms=1, model="fake")
-
-    def health(self):
-        return True, "fake"
 
 
 def test_llm_router_parses_valid_json():
@@ -147,6 +142,22 @@ def test_llm_router_unknown_skill_returns_empty():
     decision = LLMRouter(fm).route("q", _ctx())
     assert decision.skill_name == ""
     assert decision.confidence == 0.0
+
+
+def test_llm_router_sends_skill_catalog_to_model():
+    fm = _FakeFm('{"skill_name":"memory","confidence":0.8,"rationale":"r"}')
+    LLMRouter(fm).route("what did I say yesterday", _ctx())
+    assert fm.messages[0]["role"] == "system"
+    assert "- memory: Read history" in fm.messages[1]["content"]
+
+
+def test_run_routed_turn_unknown_skill_returns_error_result():
+    from framework.router import run_routed_turn
+    from framework.skills import SkillRegistry
+
+    rule = RuleBasedRouter(rules=[(r".*", "missing")])
+    turn = run_routed_turn("q", session_id="s", router=rule, registry=SkillRegistry())
+    assert "error" in turn.result.output
 
 
 def test_llm_router_parse_failure_returns_empty():
@@ -198,7 +209,7 @@ def test_llm_router_tags_with_llm_tier(mock_tags):
 
 @patch("framework.router._tiers.tagged", side_effect=lambda d, _: d)
 def test_custom_tier_name_flows_into_tags(mock_tags):
-    # Callers can override the default tier_name — useful for A/B testing two
+    # Callers can override the default tier_name, which is useful for A/B testing two
     # variants of the same router class.
     RuleBasedRouter(rules=[(r"\bfind\b", "search")], tier_name="rule-v2").route("find it", _ctx())
     assert _captured_tier(mock_tags) == "rule-v2"
@@ -241,7 +252,7 @@ def test_composite_router_retags_with_last_tier_on_fallback(mock_tier_tags, mock
 
 def test_run_routed_turn_tags_skill_after_execution():
     from framework.router import run_routed_turn
-    from framework.skill_registry import SkillDefinition, SkillInput, SkillResult, SkillRegistry
+    from framework.skills import SkillDefinition, SkillInput, SkillRegistry, SkillResult
 
     class _FakeSkill:
         @property
@@ -264,17 +275,19 @@ def test_run_routed_turn_tags_skill_after_execution():
 
     with patch("framework.router._orchestration.set_skill_tags") as mock_tags:
         run_routed_turn("q", session_id="s1", router=rule, registry=registry)
-        assert mock_tags.call_count == 1
+        result_obj = run_routed_turn("q", session_id="s2", router=rule, registry=registry)
+        assert mock_tags.call_count == 2
         args, _ = mock_tags.call_args
         result, definition = args
         assert result.skill_name == "generate"
         assert definition.source == "local"
+        assert result_obj.result.output == {"text": "ok"}
 
 
 def test_run_routed_turn_sets_agent_tags_when_context_provided():
-    from framework.mlflow_tracing_utils import AgentContext
     from framework.router import run_routed_turn
-    from framework.skill_registry import SkillDefinition, SkillInput, SkillResult, SkillRegistry
+    from framework.skills import SkillDefinition, SkillRegistry, SkillResult
+    from framework.tracing import AgentContext
 
     class _FakeSkill:
         @property
