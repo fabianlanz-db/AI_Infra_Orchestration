@@ -17,3 +17,8 @@ mlruns/
 build/
 dist/
 *.egg-info/
+
+# Bundle state and per-workspace variable overrides
+.databricks/
+# Generated at deploy time (make app-build)
+apps/showcase/framework/

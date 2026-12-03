@@ -1,0 +1,75 @@
+# Evaluation gate and production monitoring as serverless jobs.
+resources:
+  jobs:
+    quality_gate:
+      name: "[ai-infra] Agent quality gate"
+      description: >
+        Evaluates the agent with MLflow 3 judges and code scorers on examples/eval_cases.json and
+        fails below the thresholds. Point --agent at your own predict function; run it in CI before
+        deploying the agent.
+      tasks:
+        - task_key: evaluate
+          environment_key: agent
+          spark_python_task:
+            python_file: ../scripts/run_gate.py
+            parameters:
+              - --agent
+              - examples.support_agent:predict
+              - --cases
+              - ${workspace.file_path}/examples/eval_cases.json
+              - --experiment
+              - ${resources.experiments.agent_traces.name}
+              - --model_service
+              - ${var.catalog}.${resources.schemas.agent.name}.agent_llm
+              - --root
+              - ${workspace.file_path}
+              - --warehouse_id
+              - ${var.warehouse_id}
+      environments:
+        - environment_key: agent
+          spec:
+            environment_version: "4"
+            dependencies:
+              - ../dist/*.whl
+              # Pinned to the versions verified by `make smoke`: serverless pip cannot
+              # backtrack through the open ranges in pyproject.toml.
+              - databricks-sdk==0.172.0
+              - mlflow[databricks]==3.18.0
+              - databricks-langchain[memory]==0.23.0
+              - databricks-mcp==0.9.2
+              - mcp==1.30.0
+              - openai==2.54.0
+              - langchain==1.5.2
+              - langgraph==1.2.24
+
+    start_monitoring:
+      name: "[ai-infra] Start production monitoring"
+      description: Registers and starts code scorers (every trace) and LLM judges (sampled) on the trace experiment.
+      tasks:
+        - task_key: start
+          environment_key: agent
+          spark_python_task:
+            python_file: ../scripts/start_monitoring.py
+            parameters:
+              - --experiment
+              - ${resources.experiments.agent_traces.name}
+              - --warehouse_id
+              - ${var.warehouse_id}
+              - --judge_rate
+              - "0.2"
+      environments:
+        - environment_key: agent
+          spec:
+            environment_version: "4"
+            dependencies:
+              - ../dist/*.whl
+              # Pinned to the versions verified by `make smoke`: serverless pip cannot
+              # backtrack through the open ranges in pyproject.toml.
+              - databricks-sdk==0.172.0
+              - mlflow[databricks]==3.18.0
+              - databricks-langchain[memory]==0.23.0
+              - databricks-mcp==0.9.2
+              - mcp==1.30.0
+              - openai==2.54.0
+              - langchain==1.5.2
+              - langgraph==1.2.24

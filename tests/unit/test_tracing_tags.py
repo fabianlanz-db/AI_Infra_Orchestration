@@ -1,26 +1,38 @@
 """Unit tests for the observability tag schema.
 
 Covers AgentContext, set_*_tags helpers, header serdes, and the context-manager
-helper. Router and orchestrator tagging are covered in test_router.py and
-test_external_model_hooks.py respectively.
+helper. Router and orchestrator tagging are covered in test_router.py.
 """
 from __future__ import annotations
 
 from unittest.mock import patch
 
-from framework.mlflow_tracing_utils import (
+import pytest
+
+from framework.router import RoutingDecision
+from framework.skills import SkillDefinition, SkillResult
+from framework.tracing import (
     AgentContext,
     agent_context_from_headers,
     build_agent_context_headers,
-    extract_agent_turn_context,
+    continue_trace,
+    outbound_headers,
     set_agent_tags,
     set_mcp_tags,
     set_routing_tags,
     set_skill_tags,
     with_agent_context,
 )
-from framework.router import RoutingDecision
-from framework.skill_registry import SkillDefinition, SkillResult
+
+
+@pytest.fixture(autouse=True)
+def _active_span(request):
+    """Tag setters only write inside a span; pretend one is active (except where a test opts out)."""
+    if "no_span" in request.keywords:
+        yield
+        return
+    with patch("framework.tracing.mlflow.get_current_active_span", return_value=object()):
+        yield
 
 
 def _captured_tags(apply_mock) -> dict[str, str]:
@@ -69,26 +81,30 @@ def test_build_agent_context_headers_omits_empty_principal():
     assert "x-agent-principal" not in headers
 
 
-def test_extract_agent_turn_context_parses_both():
-    headers = {
-        "x-mlflow-trace-id": "trace-abc",
-        "x-agent-id": "a",
-        "x-agent-origin": "external",
-        "x-agent-framework": "custom",
-    }
-    trace_id, ctx = extract_agent_turn_context(headers)
-    assert trace_id == "trace-abc"
-    assert ctx is not None and ctx.id == "a"
+def test_outbound_headers_include_agent_identity_without_active_span():
+    headers = outbound_headers(AgentContext(id="a", origin="external", framework="custom"))
+    assert headers["x-agent-id"] == "a"
+    assert "traceparent" not in headers
 
 
-def test_extract_agent_turn_context_handles_missing():
-    assert extract_agent_turn_context(None) == (None, None)
-    assert extract_agent_turn_context({})[0] is None
+def test_outbound_headers_carry_traceparent_inside_a_span():
+    import mlflow
+
+    with mlflow.start_span(name="client"):
+        headers = outbound_headers()
+    assert headers.get("traceparent", "").startswith("00-")
+
+
+def test_continue_trace_yields_agent_context():
+    with continue_trace({"X-Agent-Id": "a", "X-Agent-Origin": "external", "X-Agent-Framework": "dspy"}) as ctx:
+        assert ctx is not None and ctx.framework == "dspy"
+    with continue_trace(None) as ctx:
+        assert ctx is None
 
 
 # --- Tag setters (verify the exact keys dashboards will read) ---------------
 
-@patch("framework.mlflow_tracing_utils.mlflow.update_current_trace")
+@patch("framework.tracing.mlflow.update_current_trace")
 def test_set_agent_tags_emits_agent_namespace(mock_apply):
     set_agent_tags(AgentContext(id="a", origin="external", framework="dspy", version="2.0", principal="sp"))
     tags = _captured_tags(mock_apply)
@@ -101,14 +117,14 @@ def test_set_agent_tags_emits_agent_namespace(mock_apply):
     }
 
 
-@patch("framework.mlflow_tracing_utils.mlflow.update_current_trace")
+@patch("framework.tracing.mlflow.update_current_trace")
 def test_set_agent_tags_drops_empty_principal(mock_apply):
     set_agent_tags(AgentContext(id="a", origin="internal", framework="custom"))
     tags = _captured_tags(mock_apply)
     assert "agent.principal" not in tags
 
 
-@patch("framework.mlflow_tracing_utils.mlflow.update_current_trace")
+@patch("framework.tracing.mlflow.update_current_trace")
 def test_set_routing_tags_emits_routing_namespace(mock_apply):
     decision = RoutingDecision(
         skill_name="search",
@@ -128,7 +144,7 @@ def test_set_routing_tags_emits_routing_namespace(mock_apply):
     assert len(tags["routing.rationale"]) == 200
 
 
-@patch("framework.mlflow_tracing_utils.mlflow.update_current_trace")
+@patch("framework.tracing.mlflow.update_current_trace")
 def test_set_skill_tags_emits_skill_namespace(mock_apply):
     defn = SkillDefinition(name="search", description="...", version="1.2.3", source="unity_catalog")
     result = SkillResult(output={"ok": True}, latency_ms=42, skill_name="search")
@@ -142,7 +158,7 @@ def test_set_skill_tags_emits_skill_namespace(mock_apply):
     }
 
 
-@patch("framework.mlflow_tracing_utils.mlflow.update_current_trace")
+@patch("framework.tracing.mlflow.update_current_trace")
 def test_set_mcp_tags_emits_mcp_namespace(mock_apply):
     set_mcp_tags(
         server="uc-funcs",
@@ -165,15 +181,15 @@ def test_set_mcp_tags_emits_mcp_namespace(mock_apply):
 
 # --- Error-swallowing behavior -----------------------------------------------
 
-@patch("framework.mlflow_tracing_utils.mlflow.update_current_trace", side_effect=RuntimeError("no active trace"))
+@patch("framework.tracing.mlflow.update_current_trace", side_effect=RuntimeError("no active trace"))
 def test_set_tags_swallows_mlflow_errors(mock_apply):
-    # Must not raise — tagging is best-effort instrumentation.
+    # Must not raise: tagging is best-effort instrumentation.
     set_agent_tags(AgentContext(id="a", origin="internal", framework="custom"))
 
 
 # --- with_agent_context context manager --------------------------------------
 
-@patch("framework.mlflow_tracing_utils.mlflow.update_current_trace")
+@patch("framework.tracing.mlflow.update_current_trace")
 def test_with_agent_context_tags_on_entry(mock_apply):
     ctx = AgentContext(id="a", origin="internal", framework="custom")
     with with_agent_context(ctx):
@@ -181,8 +197,15 @@ def test_with_agent_context_tags_on_entry(mock_apply):
     assert mock_apply.call_count == 1
 
 
-@patch("framework.mlflow_tracing_utils.mlflow.update_current_trace")
+@patch("framework.tracing.mlflow.update_current_trace")
 def test_with_agent_context_none_is_noop(mock_apply):
     with with_agent_context(None):
         pass
+    assert mock_apply.call_count == 0
+
+
+@pytest.mark.no_span
+@patch("framework.tracing.mlflow.update_current_trace")
+def test_tags_are_skipped_without_active_span(mock_apply):
+    set_agent_tags(AgentContext(id="a", origin="internal", framework="custom"))
     assert mock_apply.call_count == 0

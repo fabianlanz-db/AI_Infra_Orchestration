@@ -1,0 +1,54 @@
+# The shared backend: schema, governed LLM, memory store and trace experiment.
+resources:
+  schemas:
+    agent:
+      catalog_name: ${var.catalog}
+      name: ${var.schema}
+      comment: Agent assets (model service, UC function tools, trace tables).
+
+  # Unity Gateway model service: the only LLM entry point for agents. Swapping or upgrading the
+  # model, the fallback or the limits is a change here, not in agent code.
+  model_services:
+    agent_llm:
+      parent: schemas/${resources.schemas.agent.id}
+      model_service_id: agent_llm
+      comment: Agent LLM with a fallback model, per-user rate limits and an inference table.
+      config:
+        routing:
+          destinations:
+            - name: primary
+              destination_type: DESTINATION_TYPE_PAY_PER_TOKEN_FOUNDATION_MODEL
+              pay_per_token_config:
+                model: models/${var.primary_model}
+              traffic_percentage: 100
+          fallback:
+            destinations:
+              - name: fallback
+                destination_type: DESTINATION_TYPE_PAY_PER_TOKEN_FOUNDATION_MODEL
+                pay_per_token_config:
+                  model: models/${var.fallback_model}
+        rate_limits:
+          # Per calling identity: an app calling as its service principal shares this bucket.
+          - key: RATE_LIMIT_KEY_USER_DEFAULT
+            renewal_period: RATE_LIMIT_RENEWAL_PERIOD_MINUTE
+            requests: 60
+          - key: RATE_LIMIT_KEY_SERVICE
+            renewal_period: RATE_LIMIT_RENEWAL_PERIOD_MINUTE
+            tokens: 2000000
+        inference_table:
+          parent: schemas/${resources.schemas.agent.id}
+          table_name_prefix: agent_llm
+
+  # Lakebase Autoscaling: checkpoints, long-term memory and app tables in serverless Postgres.
+  postgres_projects:
+    memory:
+      project_id: ${var.lakebase_project}
+      display_name: AI Infra Orchestration (${bundle.target})
+      pg_version: 17
+      default_endpoint_settings:
+        autoscaling_limit_min_cu: 0.5
+        autoscaling_limit_max_cu: 2
+
+  experiments:
+    agent_traces:
+      name: ${workspace.root_path}/agent_traces

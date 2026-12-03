@@ -1,0 +1,46 @@
+# Showcase app: a LangGraph agent on the backend. `make app-build` copies framework/ into the
+# app folder before deploy, so the app runs the same code as the tests.
+resources:
+  apps:
+    showcase:
+      name: ai-infra-agent-showcase
+      description: LangGraph agent on Unity Gateway, Lakebase memory and MLflow tracing.
+      source_code_path: ../apps/showcase
+      config:
+        command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+        env:
+          - name: AGENT_CATALOG
+            value: ${var.catalog}
+          - name: AGENT_SCHEMA
+            value: ${resources.schemas.agent.name}
+          - name: AGENT_MODEL_SERVICE
+            value: ${var.catalog}.${resources.schemas.agent.name}.agent_llm
+          - name: AGENT_EMBEDDING_ENDPOINT
+            value: ${var.embedding_endpoint}
+          - name: AGENT_WAREHOUSE_ID
+            value: ${var.warehouse_id}
+          - name: MLFLOW_EXPERIMENT_NAME
+            value: ${resources.experiments.agent_traces.name}
+          - name: LAKEBASE_PROJECT
+            value: ${var.lakebase_project}
+          - name: LAKEBASE_BRANCH
+            value: production
+          - name: AGENT_MCP_SERVICES
+            value: ${var.mcp_services}
+          # Optional: an AI Search index the agent can search, and the columns to return.
+          # - name: KB_INDEX
+          #   value: <catalog>.<schema>.<index>
+      resources:
+        - name: lakebase
+          postgres:
+            branch: projects/${var.lakebase_project}/branches/production
+            database: projects/${var.lakebase_project}/branches/production/databases/databricks-postgres
+            permission: CAN_CONNECT_AND_CREATE
+        - name: warehouse
+          sql_warehouse:
+            id: ${var.warehouse_id}
+            permission: CAN_USE
+        - name: traces
+          experiment:
+            experiment_id: ${resources.experiments.agent_traces.id}
+            permission: CAN_EDIT

@@ -1,0 +1,23 @@
+# Example agent.toml additions (merge into the file `agentbricks init` generated).
+schema_version = 1
+
+[agent]
+framework = "langgraph"
+server = "agentbricks"
+deployment_name = "my-agent"
+
+[tracing]
+# Traces are stored in Unity Catalog; the bundle's monitoring job scores them.
+experiment_name = "/Shared/agentbricks_traces/my-agent"
+
+# Governed data tools: UC functions run on behalf of the signed-in user.
+[[tools]]
+id = "lookup_order"
+auth = "user"
+source = {kind = "uc_function", function = "<catalog>.<schema>.lookup_order"}
+
+# Plain-language analytics over a Genie space.
+[[tools]]
+id = "analytics"
+auth = "user"
+source = {kind = "genie_agent", space_id = "<genie-space-id>"}

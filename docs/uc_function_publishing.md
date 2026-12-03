@@ -1,111 +1,42 @@
-# Publishing Skills as Unity Catalog Functions
+# Publishing skills as Unity Catalog functions
 
-Publish a framework skill as a UC Function via
-`framework.uc_function_publisher`. The payoff: **any MCP-capable agent
-automatically discovers your skill as a tool** through Databricks' managed
-Functions MCP server at `<host>/api/2.0/mcp/functions/{catalog}/{schema}`.
+A skill that runs behind HTTP (Model Serving, a Databricks App, or an external service) becomes a
+governed tool for every client once it is a UC function: an MCP tool on the UC functions endpoint,
+an `agent.toml` tool for Agent Bricks, and a function in SQL, notebooks and Genie.
 
-This is the tightest coupling between the three tool surfaces — skills
-(native), UC Functions (governed), MCP tools (discoverable). Publishing
-once produces all three views.
+`framework.uc_publish` generates a SQL function whose body calls the service through a **UC HTTP
+connection**:
 
-## Deployment model — service mode
-
-The generated UC Function body POSTs to a **Model Serving endpoint**
-hosting the skill. The framework does **not** host skills; you do that
-by deploying them behind a serving endpoint.
-
-```
-  MCP client ──▶ Managed Functions MCP ──▶ UC Function ──▶ Model Serving ──▶ Skill
-                 (AI Gateway-governed)      (this module)   (your deployment)
-```
-
-## Quickstart
-
-```python
-from databricks.sdk import WorkspaceClient
-from framework.reference_uc_bindings import vector_search_binding
-from framework.uc_function_publisher import publish_skill
-
-binding = vector_search_binding(
-    catalog="main",
-    schema="agents",
-    serving_endpoint="https://<host>/serving-endpoints/my-vs-skill/invocations",
+```sql
+CREATE OR REPLACE FUNCTION `main`.`agents`.`order_status`(
+  `query` STRING COMMENT 'Order ID',
+  `top_k` INT DEFAULT 3
 )
-fq = publish_skill(binding, WorkspaceClient(), sql_warehouse_id="wh-abc123")
-# fq = "main.agents.vector_search"
+RETURNS STRING
+COMMENT 'Look up an order\'s status'
+RETURN http_request(
+  conn => 'skills_api', method => 'POST', path => '/order-status',
+  headers => map('Content-Type', 'application/json'),
+  json => to_json(named_struct('query', `query`, 'parameters', named_struct('top_k', `top_k`)))
+).text
 ```
 
-After publish, Databricks exposes the function through managed Functions
-MCP automatically — a separate framework step is not required.
-
-## Dry-run the DDL
-
-`render_function_sql` is a pure function. Use it to lint the DDL before
-any workspace-side execution:
+The connection holds the host and the credential (bearer token from a secret, OAuth M2M, or per-user
+OAuth), so the function body contains no token, and access is two grants: `USE CONNECTION` on the
+connection and `EXECUTE` on the function.
 
 ```python
-from framework.uc_function_publisher import render_function_sql
-print(render_function_sql(binding))
+from framework.uc_publish import binding_from_definition, publish_skill
+
+binding = binding_from_definition(skill.definition, catalog="main", schema="agents",
+                                  connection="skills_api", path="/order-status")
+publish_skill(binding, WorkspaceClient(), warehouse_id="<id>")   # -> "main.agents.order_status"
 ```
 
-## Building custom bindings
+`payload_style="serving"` wraps the body as `dataframe_records` for Model Serving custom models.
+Creating the connection needs `CREATE CONNECTION` on the metastore, usually a platform team task:
 
-```python
-from framework.uc_function_publisher import SkillUCBinding, UCColumn
-
-binding = SkillUCBinding(
-    skill_name="my-skill",
-    catalog="main", schema="agents",
-    function_name="my_tool",
-    serving_endpoint="https://<host>/serving-endpoints/my-skill/invocations",
-    input_columns=[
-        UCColumn("query", "STRING", comment="User question"),
-        UCColumn("top_k", "INT", default="5"),
-    ],
-    return_type="STRING",
-    comment="Custom tool for my agent.",
-    query_column="query",      # which column feeds SkillInput.query
-    timeout_seconds=30,
-)
+```sql
+CREATE CONNECTION skills_api TYPE HTTP
+OPTIONS (host 'https://<host>', port '443', base_path '/api', bearer_token secret('<scope>', '<key>'));
 ```
-
-Validation runs at render time: empty `input_columns`, missing
-`query_column`, or duplicate column names raise `ValueError`.
-
-## Skills omitted from reference bindings
-
-`MemoryReadSkill` and `MemoryWriteSkill` are **intentionally not** in
-`reference_uc_bindings.py`: session memory is too permissions-sensitive
-to expose as a UC Function callable by arbitrary principals. Publish a
-scoped variant only if you have UC grants that restrict it to the
-caller's own session.
-
-## Auth inside the UC Function body
-
-The generated Python body reads `DATABRICKS_TOKEN` from the function's
-execution environment and uses it as a Bearer credential against the
-serving endpoint. In Databricks, UC Python Functions inherit the
-invoker's identity for calls to governed services, so this works when
-the invoker has Model Serving access.
-
-For service-principal backends (the function always calls the endpoint
-with the same SP regardless of caller), the recommended pattern is a
-Databricks Secret scope referenced by the function body. The current
-release does not parameterize this; fork the generator or open an issue
-if you need it.
-
-## Idempotency
-
-`publish_skill` emits `CREATE OR REPLACE FUNCTION`, so re-publishing the
-same binding is safe — it overwrites the existing definition.
-`publish_bindings` is a thin batch wrapper over `publish_skill`.
-
-## Governance surface
-
-Published UC Functions inherit all standard Unity Catalog governance:
-permission grants, lineage tracking, and usage attribution through
-`system.billing.usage` and `system.access.audit`. Invocations through the
-Managed Functions MCP endpoint are billed and attributed to the invoker's
-principal — the same path any Databricks-native cost or audit dashboard
-reads from.
