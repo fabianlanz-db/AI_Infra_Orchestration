@@ -23,6 +23,8 @@ resources:
               - ${var.catalog}.${resources.schemas.agent.name}.agent_llm
               - --root
               - ${workspace.file_path}
+              - --warehouse_id
+              - ${var.warehouse_id}
       environments:
         - environment_key: agent
           spec:
@@ -69,3 +71,5 @@ resources:
               - databricks-mcp==0.9.2
               - mcp==1.30.0
               - openai==2.54.0
+              - langchain==1.5.2
+              - langgraph==1.2.24

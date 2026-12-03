@@ -18,4 +18,6 @@ if "--target" in args:
     i = args.index("--target")
     deployed = resolve(args[i + 1])
     args = args[:i] + args[i + 2:] + ["--experiment", deployed.experiment_name, "--warehouse_id", deployed.warehouse_id]
-sys.exit(main(["monitor", *args]))
+# Exit only on failure: serverless job kernels treat SystemExit(0) as a failed task.
+if code := main(["monitor", *args]):
+    sys.exit(code)

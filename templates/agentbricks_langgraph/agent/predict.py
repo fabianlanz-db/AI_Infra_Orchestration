@@ -5,10 +5,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 
 from agent.agent import configure, run_agent
+from framework.adapters.langgraph import run_sync
 from framework.tracing import TurnOutput
 
 _configured = False
@@ -28,4 +28,4 @@ def predict(question: str) -> str:
                 final.observe(event[1])
         return final.value or ""
 
-    return asyncio.run(go())
+    return run_sync(go())

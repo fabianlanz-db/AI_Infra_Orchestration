@@ -120,6 +120,23 @@ class TurnResult:
         return bool(self.pending_approvals)
 
 
+def run_sync(coro: Any) -> Any:
+    """Run a coroutine from sync code, also where an event loop already runs.
+
+    `asyncio.run` fails inside notebooks and serverless job tasks (their kernel owns a running
+    loop), which is exactly where evaluation `predict_fn`s run. There the coroutine runs on its own
+    loop in a worker thread instead.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
 def thread_config(thread_id: str, actor: str | None = None) -> dict[str, Any]:
     configurable = {"thread_id": thread_id}
     if actor:

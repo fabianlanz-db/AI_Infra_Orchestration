@@ -6,13 +6,12 @@ everything else (gateway model, approval, error tolerance, tracing) stays the sa
 
 from __future__ import annotations
 
-import asyncio
 import json
 import uuid
 
 from langchain_core.tools import tool
 
-from framework.adapters.langgraph import build_agent, run_turn
+from framework.adapters.langgraph import build_agent, run_sync, run_turn
 
 ORDERS = {
     "ORD-1001": {"status": "delayed", "carrier": "DHL", "eta_days": 3},
@@ -50,7 +49,7 @@ def make_agent(model: str | None = None, checkpointer=None):
 
 def predict(question: str) -> str:
     """`predict_fn` for mlflow.genai.evaluate: one turn, returns the answer (or the pending approval)."""
-    result = asyncio.run(run_turn(make_agent(), question, f"eval-{uuid.uuid4()}"))
+    result = run_sync(run_turn(make_agent(), question, f"eval-{uuid.uuid4()}"))
     return result.answer or ""
 
 

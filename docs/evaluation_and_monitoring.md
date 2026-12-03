@@ -23,8 +23,9 @@ the latency objective).
 
 **LLM judges** (`framework/evaluation/judges.py`) cover what needs judgement: `turn_judges()` returns
 safety, relevance, PII detection, tool-call efficiency and correctness, and guideline judges
-(`grounded`, `actionable`, `concise` by default); `retrieval_judges()` and `conversation_judges()`
-add RAG and multi-turn judges. They run on Databricks-managed judge models unless you pass `model`.
+(`actionable` and `concise` by default); `retrieval_judges()` and `conversation_judges()` add RAG
+and multi-turn judges. A guidelines judge sees only the request and the response, so it cannot
+check grounding; that is what `ids_grounded`, the tool-call judges and `RetrievalGroundedness` do. They run on Databricks-managed judge models unless you pass `model`.
 
 ## Before deployment: the quality gate
 

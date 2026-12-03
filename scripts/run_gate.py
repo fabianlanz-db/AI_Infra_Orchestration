@@ -7,4 +7,6 @@ import sys
 
 from framework.evaluation.cli import main
 
-sys.exit(main(["gate", *sys.argv[1:]]))
+# Exit only on failure: serverless job kernels treat SystemExit(0) as a failed task.
+if code := main(["gate", *sys.argv[1:]]):
+    sys.exit(code)

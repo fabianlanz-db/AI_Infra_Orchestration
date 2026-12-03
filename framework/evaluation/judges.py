@@ -14,12 +14,10 @@ from __future__ import annotations
 
 from typing import Any
 
-# Guidelines most backends want; override or extend per agent.
+# Guidelines most backends want; override or extend per agent. A guidelines judge sees only the
+# request and the response, not tool results, so do not ask it to verify grounding: use the
+# `ids_grounded` code scorer, the tool-call judges, or `retrieval_judges()` for that.
 DEFAULT_GUIDELINES: dict[str, str] = {
-    "grounded": (
-        "Every factual claim in the response is supported by the tool or retrieval results in the "
-        "trace. The response does not invent identifiers, numbers or documents."
-    ),
     "actionable": "The response ends with a clear next action for the user, or says why none is needed.",
     "concise": "The response gives the conclusion first and avoids repeating the question or tool output verbatim.",
 }

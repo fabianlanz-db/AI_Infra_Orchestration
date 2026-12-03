@@ -94,3 +94,17 @@ def test_judge_keys_match_scorer_names():
 
     for judges in (turn_judges(with_expectations=True), conversation_judges(), retrieval_judges()):
         assert all(key == scorer.name for key, scorer in judges.items())
+
+
+def test_run_sync_works_with_and_without_a_running_loop():
+    from framework.adapters.langgraph import run_sync
+
+    async def value():
+        return 42
+
+    assert run_sync(value()) == 42
+
+    async def inside_a_loop():
+        return run_sync(value())  # like a notebook or serverless job kernel
+
+    assert asyncio.run(inside_a_loop()) == 42

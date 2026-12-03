@@ -34,6 +34,8 @@ def gate(args: argparse.Namespace) -> int:
 
     if args.model_service:
         os.environ["AGENT_MODEL_SERVICE"] = args.model_service
+    if args.warehouse_id:  # evaluation reads traces stored in Unity Catalog through a warehouse
+        os.environ["MLFLOW_TRACING_SQL_WAREHOUSE_ID"] = args.warehouse_id
     mlflow.set_tracking_uri("databricks")
     if args.experiment:
         mlflow.set_experiment(args.experiment)
@@ -70,6 +72,8 @@ def parser() -> argparse.ArgumentParser:
     g.add_argument("--experiment", default=os.environ.get("MLFLOW_EXPERIMENT_NAME"))
     g.add_argument("--model_service", default=os.environ.get("AGENT_MODEL_SERVICE"))
     g.add_argument("--thresholds", default=json.dumps(DEFAULT_THRESHOLDS))
+    g.add_argument("--warehouse_id", default=os.environ.get("AGENT_WAREHOUSE_ID"),
+                   help="SQL warehouse, needed when the experiment stores traces in Unity Catalog")
     g.add_argument("--root", help="directory containing the agent module (default: working directory)")
     g.set_defaults(run=gate)
     m = sub.add_parser("monitor", help="register and start production scorers on an experiment")
