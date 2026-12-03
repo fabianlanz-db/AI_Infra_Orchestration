@@ -76,3 +76,21 @@ def test_tool_errors_become_results_and_side_effecting_tools_are_not_retried(mon
     calls["n"] = 0
     asyncio.run(middleware.awrap_tool_call(_request("lookup_order"), failing))
     assert calls["n"] == 2  # read-only tools get one retry
+
+
+def test_pending_approvals_reads_checkpoint_interrupts():
+    from framework.adapters.langgraph import pending_approvals
+
+    class _Agent:
+        async def aget_state(self, config):
+            assert config["configurable"] == {"thread_id": "t", "user_id": "a"}
+            return SimpleNamespace(interrupts=(SimpleNamespace(value={"action_requests": [{"name": "x"}]}),))
+
+    assert asyncio.run(pending_approvals(_Agent(), "t", actor="a")) == [{"name": "x"}]
+
+
+def test_judge_keys_match_scorer_names():
+    from framework.evaluation import conversation_judges, retrieval_judges, turn_judges
+
+    for judges in (turn_judges(with_expectations=True), conversation_judges(), retrieval_judges()):
+        assert all(key == scorer.name for key, scorer in judges.items())

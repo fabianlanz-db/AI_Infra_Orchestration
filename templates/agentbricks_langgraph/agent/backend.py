@@ -15,25 +15,40 @@ Bricks through `agent.toml`.
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 from framework.config import BackendConfig
-from framework.memory import LongTermMemory, async_long_term_store, memory_tools
+from framework.memory import LongTermMemory, actor_key, async_long_term_store, memory_tools
 from framework.tracing import TurnOutput  # noqa: F401 - re-exported for agent.py
 
 CONFIG = BackendConfig.from_env()
 MODEL = CONFIG.model_service
-_store = None
+APP_SALT = os.getenv("DATABRICKS_APP_NAME", "agent")
+# The async store's connection pool belongs to the event loop that opened it, so keep one per loop
+# (the server has one loop; evaluation runs one per case).
+_stores: dict[int, object] = {}
+_locks: dict[int, asyncio.Lock] = {}
+
+
+async def _store():
+    loop = id(asyncio.get_running_loop())
+    if loop not in _stores:
+        async with _locks.setdefault(loop, asyncio.Lock()):
+            if loop not in _stores:
+                _stores[loop] = await async_long_term_store(CONFIG)
+    return _stores[loop]
 
 
 async def memory_tools_for(actor: str) -> list:
-    """remember / recall / forget bound to one actor, or [] when LAKEBASE_PROJECT is not set."""
-    global _store
+    """remember / recall / forget for one actor, or [] when LAKEBASE_PROJECT is not set.
+
+    `actor` must come from the authenticated identity the runtime resolved, not from the request
+    body. It is hashed with a per-app salt before it is stored, so the table holds no emails.
+    """
     if not CONFIG.lakebase_project:
         return []
-    if _store is None:
-        _store = await async_long_term_store(CONFIG)
-    return memory_tools(LongTermMemory(_store, actor))
+    return memory_tools(LongTermMemory(await _store(), actor_key(actor, salt=APP_SALT)))
 
 
 def gateway_mcp_servers() -> list:

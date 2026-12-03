@@ -13,7 +13,7 @@ CREATE OR REPLACE FUNCTION `main`.`agents`.`order_status`(
   `top_k` INT DEFAULT 3
 )
 RETURNS STRING
-COMMENT 'Look up an order''s status'
+COMMENT 'Look up an order\'s status'
 RETURN http_request(
   conn => 'skills_api', method => 'POST', path => '/order-status',
   headers => map('Content-Type', 'application/json'),

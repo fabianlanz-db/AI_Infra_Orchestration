@@ -44,6 +44,9 @@ all = [
     "ai-orchestration-framework[langgraph,dspy,app,dev]",
 ]
 
+[project.scripts]
+agent-eval = "framework.evaluation.cli:main"
+
 [project.urls]
 Documentation = "https://github.com/fabianlanz-db/AI_Infra_Orchestration#readme"
 Repository = "https://github.com/fabianlanz-db/AI_Infra_Orchestration"

@@ -7,7 +7,12 @@ pieces need and nothing more:
 * `USE CATALOG` / `USE SCHEMA` on the agent's schema, `SELECT` on listed tables,
 * `EXECUTE` on listed UC functions (tools),
 * `EXECUTE` on Unity Gateway model services and MCP services it calls,
-* `CAN_EDIT` on the trace experiment, and `MODIFY`/`SELECT` on its UC trace tables' schema.
+* `CAN_EDIT` on the trace experiment, and `SELECT`/`MODIFY` on that experiment's trace tables only
+  (`<prefix>_otel_*`), never on the whole schema, which also holds the gateway inference table
+  with every user's prompts.
+
+Trace tables are created on the experiment's first trace, so run the grants after one turn (the
+showcase's `make app-grants` does), or rerun them if you bind a new experiment.
 
 Lakebase access for Apps comes from the app's `postgres` resource, which creates a Postgres role
 for the service principal. :func:`grant_lakebase_schemas` then shares the agent schemas with that
@@ -29,10 +34,16 @@ def _grant(client: WorkspaceClient, kind: str, name: str, principal: str, privil
                          changes=[PermissionsChange(principal=principal, add=[Privilege(p) for p in privileges])])
 
 
-def _grant_gateway(client: WorkspaceClient, kind: str, name: str, principal: str) -> None:
-    """EXECUTE on a Unity Gateway service (`model-service` or `mcp-service`)."""
-    client.api_client.do("PATCH", f"/api/2.1/unity-catalog/permissions/{kind}/{name}",
-                         body={"changes": [{"principal": principal, "add": ["EXECUTE"]}]})
+def _securable(kind: str) -> str:
+    from databricks.sdk.service.catalog import SecurableType
+
+    return SecurableType[kind].value
+
+
+def trace_tables(client: WorkspaceClient, catalog: str, schema: str, prefix: str) -> list[str]:
+    """Names of the UC trace tables (`<prefix>_otel_*`) an experiment writes to."""
+    return sorted(t.name for t in client.tables.list(catalog_name=catalog, schema_name=schema)
+                  if t.name and t.name.startswith(f"{prefix}_otel_"))
 
 
 def grant_runtime_access(
@@ -45,16 +56,23 @@ def grant_runtime_access(
     functions: Iterable[str] = (),
     model_services: Iterable[str] = (),
     mcp_services: Iterable[str] = (),
-    trace_tables: bool = True,
     experiment_id: str | None = None,
+    trace_table_prefix: str | None = None,
 ) -> list[str]:
-    """Apply the grants; returns a log of what was granted. `principal` is an application ID or name."""
+    """Apply the grants; returns a log of what was granted. `principal` is an application ID or name.
+
+    `trace_table_prefix` is the experiment's UC trace table prefix (by default its experiment ID);
+    it defaults to `experiment_id` when that is given.
+    """
     done = []
     _grant(client, "catalog", catalog, principal, ["USE_CATALOG"])
     done.append(f"catalog {catalog}: USE_CATALOG")
-    schema_privs = ["USE_SCHEMA"] + (["SELECT", "MODIFY"] if trace_tables else [])
-    _grant(client, "schema", f"{catalog}.{schema}", principal, schema_privs)
-    done.append(f"schema {catalog}.{schema}: {', '.join(schema_privs)}")
+    _grant(client, "schema", f"{catalog}.{schema}", principal, ["USE_SCHEMA"])
+    done.append(f"schema {catalog}.{schema}: USE_SCHEMA")
+    for table in trace_tables(client, catalog, schema, trace_table_prefix or experiment_id or "") \
+            if (trace_table_prefix or experiment_id) else []:
+        _grant(client, "table", f"{catalog}.{schema}.{table}", principal, ["SELECT", "MODIFY"])
+        done.append(f"trace table {table}: SELECT, MODIFY")
     for table in tables:
         _grant(client, "table", f"{catalog}.{schema}.{table}", principal, ["SELECT"])
         done.append(f"table {table}: SELECT")
@@ -63,11 +81,11 @@ def grant_runtime_access(
         done.append(f"function {fn}: EXECUTE")
     for service in model_services:
         if not service.startswith("system.ai."):  # built-in services are governed at the account level
-            _grant_gateway(client, "model-service", service, principal)
+            _grant(client, _securable("MODEL_SERVICE"), service, principal, ["EXECUTE"])
             done.append(f"model service {service}: EXECUTE")
     for service in mcp_services:
         if not service.startswith("system.ai."):
-            _grant_gateway(client, "mcp-service", service, principal)
+            _grant(client, _securable("MCP_SERVICE"), service, principal, ["EXECUTE"])
             done.append(f"MCP service {service}: EXECUTE")
     if experiment_id:
         from databricks.sdk.service.ml import ExperimentAccessControlRequest, ExperimentPermissionLevel

@@ -165,6 +165,21 @@ async def run_turn(agent: Any, user_input: str | Any, thread_id: str, *, actor: 
                           trace_id=span.trace_id)
 
 
+async def pending_approvals(agent: Any, thread_id: str, *, actor: str | None = None) -> list[dict[str, Any]]:
+    """Tool calls the thread is paused on, read from its checkpoint (empty when not paused).
+
+    Check this before sending a new message (a new message on a paused thread leaves tool calls
+    without results) and before resuming (resume only what is actually pending).
+    """
+    snapshot = await agent.aget_state(thread_config(thread_id, actor))
+    pending: list[dict[str, Any]] = []
+    for item in getattr(snapshot, "interrupts", ()) or ():
+        value = getattr(item, "value", item)
+        if isinstance(value, dict):
+            pending += value.get("action_requests", [])
+    return pending
+
+
 def approval_command(pending: list[dict[str, Any]] | int, decision: str = "approve", message: str | None = None):
     """Resume payload with one decision per pending tool call (`approve`, `reject` or `edit`)."""
     from langgraph.types import Command

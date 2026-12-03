@@ -24,6 +24,8 @@ from functools import lru_cache
 
 from databricks.sdk import WorkspaceClient
 
+# Built-in Unity Gateway model service (what agents call). The bundle's own service routes to the
+# underlying UC model `system.ai.databricks-claude-sonnet-5-5`; the names differ by design.
 DEFAULT_MODEL_SERVICE = "system.ai.claude-sonnet-5-5"
 DEFAULT_EMBEDDING_ENDPOINT = "databricks-gte-large-en"
 DEFAULT_EMBEDDING_DIMS = 1024

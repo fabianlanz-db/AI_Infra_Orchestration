@@ -29,17 +29,18 @@ add RAG and multi-turn judges. They run on Databricks-managed judge models unles
 ## Before deployment: the quality gate
 
 ```bash
-python scripts/run_gate.py --agent examples.support_agent:predict --cases examples/eval_cases.json
+agent-eval gate --agent examples.support_agent:predict --cases examples/eval_cases.json
 ```
 
 `run_gate` calls `mlflow.genai.evaluate`, logs the run to the experiment, and fails closed: a gated
 scorer below its threshold, or one that produced no score, fails the gate (exit code 1). The
-`quality_gate` job runs the same script on serverless compute; run it in CI before deploying.
+`quality_gate` job runs the same command on serverless compute; run it in CI before deploying.
+`agent-eval` is installed with the package, so it works in any project that depends on it.
 
 ## After deployment: production monitoring
 
 ```bash
-make monitoring   # or: python scripts/start_monitoring.py --target dev
+make monitoring   # or: agent-eval monitor --experiment <name> --warehouse_id <id>
 ```
 
 `start_monitoring` registers each scorer on the trace experiment and starts it with a sampling rate

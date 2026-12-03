@@ -76,10 +76,17 @@ def binding_from_definition(definition: SkillDefinition, *, catalog: str, schema
     props = definition.input_schema.get("properties") or {"query": {"type": "string"}}
     required = set(definition.input_schema.get("required", []))
     columns = []
-    for name, spec in props.items():
+    # SQL needs parameters with defaults after those without, so required ones come first.
+    for name, spec in sorted(props.items(), key=lambda kv: kv[0] not in required):
         default = spec.get("default")
-        literal = None if name in required else ("NULL" if default is None else
-                                                 (f"'{default}'" if isinstance(default, str) else str(default)))
+        if name in required:
+            literal = None
+        elif default is None:
+            literal = "NULL"
+        elif isinstance(default, bool):
+            literal = "TRUE" if default else "FALSE"
+        else:
+            literal = _lit(default) if isinstance(default, str) else str(default)
         columns.append(UCColumn(name=name, uc_type=_JSON_TO_UC.get(spec.get("type", "string"), "STRING"),
                                 comment=spec.get("description", ""), default=literal))
     query_column = "query" if "query" in props else next(iter(props))

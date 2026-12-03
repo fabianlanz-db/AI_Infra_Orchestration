@@ -88,14 +88,17 @@ Requires the Databricks CLI (v0.270 or later) and `uv`.
 
 ```bash
 make install
-databricks bundle deploy --var catalog=<catalog> --var warehouse_id=<warehouse-id>   # or: make deploy PROFILE=<profile>
-make app-grants PROFILE=<profile>      # least-privilege grants for the showcase app
+make deploy PROFILE=<profile>          # copies framework/ into the app, then `databricks bundle deploy`
+make app-deploy PROFILE=<profile>      # start the showcase app; send it one message so trace tables exist
+make app-grants PROFILE=<profile>      # least-privilege grants for the app (after that first turn)
 make monitoring PROFILE=<profile>      # start production scorers on the trace experiment
 make smoke PROFILE=<profile>           # live check of every capability
 ```
 
-Instead of passing `--var` every time, put the values in
-`.databricks/bundle/dev/variable-overrides.json` (not committed). The bundle creates the schema
+Set `catalog` and `warehouse_id` (and optionally the other bundle variables) in
+`.databricks/bundle/dev/variable-overrides.json`, which is not committed. Use `make deploy` rather
+than a bare `databricks bundle deploy`: the app needs the copy of `framework/` that `make app-build`
+puts next to it. The bundle creates the schema
 `<catalog>.<schema>`, the model service `<catalog>.<schema>.agent_llm`, the Lakebase project, the
 experiment, the two jobs and the app `ai-infra-agent-showcase`. In development mode, names get a
 `dev_<user>_` prefix.
@@ -149,7 +152,7 @@ joins its own distributed trace through `traceparent`. See
 ## Evaluate and monitor
 
 ```bash
-python scripts/run_gate.py --agent examples.support_agent:predict --cases examples/eval_cases.json
+agent-eval gate --agent examples.support_agent:predict --cases examples/eval_cases.json
 make gate PROFILE=<profile>          # same gate as a serverless job
 make monitoring PROFILE=<profile>    # code scorers on every trace, judges on a sample
 ```
@@ -171,7 +174,7 @@ databricks.yml resources/   bundle: backend, jobs, app
 apps/showcase/              FastAPI app: LangGraph agent, approval card, memory panel
 templates/agentbricks_langgraph/   overlay for an `agentbricks init` project
 examples/                   support agent and its evaluation set
-scripts/                    smoke_test, run_gate, start_monitoring, grant_app_access, run_routing_eval
+scripts/                    smoke_test, grant_app_access, run_routing_eval, job wrappers for agent-eval
 tests/unit/                 unit tests, no workspace needed
 docs/                       capability guides
 ```

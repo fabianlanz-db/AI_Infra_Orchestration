@@ -12,7 +12,7 @@ foundation models. The bundle deploys `agent_llm` in your schema (`resources/bac
 |---|---|---|
 | Routing | 100% to `system.ai.databricks-claude-sonnet-5-5` | One place to change or A/B the model |
 | Fallback | `system.ai.databricks-claude-haiku-5-5` | Agents keep answering when the primary is degraded or rate limited |
-| Rate limits | 60 requests per user per minute, 2M tokens per minute for the service | Protects shared capacity from one runaway agent |
+| Rate limits | 60 requests per calling identity per minute, 2M tokens per minute for the service | Protects shared capacity from one runaway agent |
 | Inference table | `<schema>.agent_llm_*` | Every request and response, for audit and offline evaluation |
 
 Agents call the service by name on the OpenAI-compatible route
@@ -25,6 +25,11 @@ llm.chat([{"role": "user", "content": "Hello"}], model="main.agents.agent_llm") 
 client = llm.gateway_client()            # openai.OpenAI for any OpenAI-compatible framework
 model = llm.chat_model("main.agents.agent_llm")  # LangChain ChatDatabricks(use_ai_gateway=True)
 ```
+
+Per-identity limits apply to whoever calls the gateway. An app that calls it as its own service
+principal shares one bucket across all its users (and an agent turn makes several model calls), so
+either raise the limit for that principal or call the gateway with the user's on-behalf-of token
+when you need limits per person.
 
 The runtime's identity needs `EXECUTE` on the service (`framework.grants.grant_runtime_access`).
 Built-in `system.ai.*` services are available to every workspace user and need no grant.

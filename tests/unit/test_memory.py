@@ -90,3 +90,10 @@ def test_lakebase_requires_project(monkeypatch):
 
     with pytest.raises(ValueError, match="LAKEBASE_PROJECT"):
         _lakebase_kwargs(BackendConfig(), client=object())
+
+
+def test_delete_by_key():
+    m = _memory()
+    key = m.save("fact one")["key"]
+    m.delete(key)
+    assert m.list() == []

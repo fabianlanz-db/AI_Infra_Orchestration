@@ -16,6 +16,7 @@ create a Postgres role for it in the Lakebase project if it uses memory.
 
 ```python
 from framework.adapters.external import DatabricksBackend
+from framework.memory import actor_key
 from framework.tracing import AgentContext
 
 backend = DatabricksBackend(AgentContext(id="planner", origin="external", framework="custom"))

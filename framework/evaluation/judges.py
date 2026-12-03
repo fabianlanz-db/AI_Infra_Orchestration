@@ -72,6 +72,6 @@ def retrieval_judges(model: str | None = None) -> dict[str, Any]:
 def conversation_judges(model: str | None = None) -> dict[str, Any]:
     from mlflow.genai.scorers import ConversationalSafety, ConversationCompleteness, UserFrustration
 
-    return {"conversation_safety": ConversationalSafety(**_kw(model)),
+    return {"conversational_safety": ConversationalSafety(**_kw(model)),
             "conversation_completeness": ConversationCompleteness(**_kw(model)),
             "user_frustration": UserFrustration(**_kw(model))}

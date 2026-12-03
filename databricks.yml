@@ -32,7 +32,9 @@ variables:
   warehouse_id:
     description: SQL warehouse for UC trace search, monitoring and UC function publishing
   primary_model:
-    description: Foundation model behind the agent's model service
+    description: >
+      Foundation model (UC model name in system.ai) behind the agent's model service. Agents call the
+      service, not this model; built-in services such as system.ai.claude-sonnet-5-5 front the same models
     default: system.ai.databricks-claude-sonnet-5-5
   fallback_model:
     description: Fallback model when the primary is unavailable or rate-limited

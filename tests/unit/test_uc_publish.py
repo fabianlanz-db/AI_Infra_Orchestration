@@ -55,3 +55,13 @@ def test_validation(kwargs, match):
             "path": "/p", "input_columns": [UCColumn("query")]}
     with pytest.raises(ValueError, match=match):
         render_function_sql(SkillUCBinding(**{**base, **kwargs}))
+
+
+def test_required_params_first_and_string_defaults_escaped():
+    d = SkillDefinition(name="s", description="d", input_schema={"type": "object", "properties": {
+        "lang": {"type": "string", "default": "it's"}, "flag": {"type": "boolean", "default": True},
+        "query": {"type": "string"}}, "required": ["query"]})
+    b = binding_from_definition(d, catalog="c", schema="s", connection="x", path="/p")
+    assert [c.name for c in b.input_columns][0] == "query"
+    cols = {c.name: c.default for c in b.input_columns}
+    assert cols["lang"] == "'it\\'s'" and cols["flag"] == "TRUE"

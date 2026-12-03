@@ -28,6 +28,7 @@ resources:
                 pay_per_token_config:
                   model: models/${var.fallback_model}
         rate_limits:
+          # Per calling identity: an app calling as its service principal shares this bucket.
           - key: RATE_LIMIT_KEY_USER_DEFAULT
             renewal_period: RATE_LIMIT_RENEWAL_PERIOD_MINUTE
             requests: 60

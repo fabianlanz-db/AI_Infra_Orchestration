@@ -28,7 +28,7 @@ app-deploy: deploy  ## Deploy and start the showcase app
 	$(BUNDLE) run -t $(TARGET) showcase
 
 app-grants:  ## Least-privilege grants for the app's service principal
-	DATABRICKS_CONFIG_PROFILE=$(PROFILE) $(PY) scripts/grant_app_access.py --target $(TARGET)
+	DATABRICKS_CONFIG_PROFILE=$(PROFILE) $(PY) scripts/grant_app_access.py --target $(TARGET)  # after the app's first turn, so trace tables exist
 
 app-local:  ## Run the showcase app locally on port 3001 against your workspace
 	cd apps/showcase && PYTHONPATH=../.. DATABRICKS_CONFIG_PROFILE=$(PROFILE) ../../.venv/bin/uvicorn app:app --port 3001 --reload

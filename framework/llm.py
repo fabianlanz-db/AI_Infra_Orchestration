@@ -13,7 +13,7 @@ Three entry points, one per kind of runtime:
 * :func:`chat` is a small, traced convenience call with retry on transient errors.
 * :func:`chat_model` returns a LangChain `ChatDatabricks` bound to the gateway.
 
-See `resources/model_service.yml` for a service with a fallback, per-user rate limits and an
+See `resources/backend.yml` for a service with a fallback, per-user rate limits and an
 inference table, deployed by the bundle.
 """
 

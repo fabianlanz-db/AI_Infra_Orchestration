@@ -65,7 +65,7 @@ function render(res) {
       const b = document.createElement('button'); b.textContent = decision[0].toUpperCase() + decision.slice(1);
       if (decision === 'approve') b.className = 'primary';
       b.onclick = async () => { bar.remove(); render(await api('/api/v1/approve', {method: 'POST',
-        body: JSON.stringify({thread_id: thread, pending: res.pending.length, decision})})); };
+        body: JSON.stringify({thread_id: thread, decision})})); };
       bar.appendChild(b); bar.append(' ');
     }
     card.appendChild(bar);
@@ -87,7 +87,7 @@ async function loadMemory() {
     row.innerHTML = '<div><div class="cat"></div><div class="txt"></div></div>';
     row.querySelector('.cat').textContent = r.category; row.querySelector('.txt').textContent = r.fact;
     const b = document.createElement('button'); b.textContent = 'Forget';
-    b.onclick = async () => { await api('/api/v1/memory?fact=' + encodeURIComponent(r.fact), {method: 'DELETE'}); loadMemory(); };
+    b.onclick = async () => { await api('/api/v1/memory/' + encodeURIComponent(r.key), {method: 'DELETE'}); loadMemory(); };
     row.appendChild(b); $('facts').appendChild(row);
   }
 }

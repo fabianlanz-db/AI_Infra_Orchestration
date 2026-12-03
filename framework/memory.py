@@ -197,7 +197,14 @@ class LongTermMemory:
         self.store.delete(self.namespace, best[0].key)
         return _row(best[0])
 
+    def delete(self, key: str) -> None:
+        """Delete one fact by key (for UIs and audits; the agent uses `forget`)."""
+        self.store.delete(self.namespace, key)
+
     # async
+    async def adelete(self, key: str) -> None:
+        await self.store.adelete(self.namespace, key)
+
     async def alist(self, query: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         items = await self.store.asearch(self.namespace, query=query or None, limit=limit)
         rows = [_row(i) for i in items]

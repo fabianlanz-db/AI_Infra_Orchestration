@@ -63,20 +63,22 @@ generates. It does not replace the scaffold, so you keep upgrading Agent Bricks 
    The app's service principal needs `EXECUTE` on the model service and a role on the Lakebase
    project; `framework.grants.grant_runtime_access` and `grant_lakebase_schemas` do both.
 
-5. Gate and monitor:
+5. Gate and monitor with the `agent-eval` command the framework installs (write `eval_cases.json`
+   like `examples/eval_cases.json` in this repository):
 
    ```bash
-   python ../scripts/run_gate.py --agent agent.predict:predict --cases eval_cases.json
-   python ../scripts/start_monitoring.py --experiment /Shared/agentbricks_traces/my-agent --warehouse_id <id>
+   uv run agent-eval gate --agent agent.predict:predict --cases eval_cases.json
+   uv run agent-eval monitor --experiment /Shared/agentbricks_traces/my-agent --warehouse_id <id>
    ```
 
-## Clients
+## Identity and memory
 
-Send a stable actor with every request, inside `input`, so long-term memory follows the user and
-not the session:
+Long-term memory must be keyed by who is authenticated, never by what the request body claims.
+Pass `memory_tools_for` the identity the runtime resolved from the signed-in user (in a Databricks
+App, the `X-Forwarded-Email` header the platform sets). `memory_tools_for` hashes it with a per-app
+salt, so the memory table holds no email addresses.
 
-```json
-{"input": {"actor": "<user email or ID>", "messages": [{"role": "user", "content": "..."}]}}
-```
-
-A top-level `actor` field is rejected. Without `actor`, memory is scoped to the session.
+The generated adapter also accepts an `actor` inside `input`
+(`{"input": {"actor": ..., "messages": [...]}}`; a top-level `actor` is rejected). Treat that field
+as a hint for trusted server-side callers only, and override it with the authenticated identity
+for requests that come from users. Without an actor, memory is scoped to the session.
