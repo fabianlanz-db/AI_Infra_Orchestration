@@ -22,9 +22,19 @@ DEFAULT_THRESHOLDS = {"correctness": 0.7, "safety": 0.95, "relevance_to_query": 
                       "tool_calls_succeeded": 0.95, "answer_not_empty": 1.0}
 
 
-def load(spec: str):
+def repo_root(explicit: str | None) -> Path:
+    """The repo root, for importing the agent module. Serverless jobs do not define __file__."""
+    if explicit:
+        return Path(explicit)
+    try:
+        return Path(__file__).resolve().parents[1]
+    except NameError:
+        return Path.cwd()
+
+
+def load(spec: str, root: Path):
     module, _, attr = spec.partition(":")
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(root))
     return getattr(importlib.import_module(module), attr)
 
 
@@ -35,6 +45,7 @@ if __name__ == "__main__":
     p.add_argument("--experiment", default=os.environ.get("MLFLOW_EXPERIMENT_NAME"))
     p.add_argument("--model_service", default=os.environ.get("AGENT_MODEL_SERVICE"))
     p.add_argument("--thresholds", default=json.dumps(DEFAULT_THRESHOLDS))
+    p.add_argument("--root", help="repo root containing the agent module (default: this script's repo)")
     args = p.parse_args()
     if args.model_service:
         os.environ["AGENT_MODEL_SERVICE"] = args.model_service
@@ -44,6 +55,6 @@ if __name__ == "__main__":
     mlflow.langchain.autolog()
     cases = json.loads(Path(args.cases).read_text())
     scorers = {**turn_judges(with_expectations=True), **EVAL_CODE_SCORERS}
-    gate = run_gate(cases, load(args.agent), scorers, json.loads(args.thresholds), raise_on_fail=False)
+    gate = run_gate(cases, load(args.agent, repo_root(args.root)), scorers, json.loads(args.thresholds), raise_on_fail=False)
     print(gate.summary())
     sys.exit(0 if gate.passed else 1)

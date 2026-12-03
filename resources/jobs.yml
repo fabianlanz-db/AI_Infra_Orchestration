@@ -21,14 +21,24 @@ resources:
               - ${resources.experiments.agent_traces.name}
               - --model_service
               - ${var.catalog}.${resources.schemas.agent.name}.agent_llm
+              - --root
+              - ${workspace.file_path}
       environments:
         - environment_key: agent
           spec:
             environment_version: "4"
             dependencies:
               - ../dist/*.whl
-              - langchain>=1.5
-              - langgraph>=1.2
+              # Pinned to the versions verified by `make smoke`: serverless pip cannot
+              # backtrack through the open ranges in pyproject.toml.
+              - databricks-sdk==0.172.0
+              - mlflow[databricks]==3.18.0
+              - databricks-langchain[memory]==0.23.0
+              - databricks-mcp==0.9.2
+              - mcp==1.30.0
+              - openai==2.54.0
+              - langchain==1.5.2
+              - langgraph==1.2.24
 
     start_monitoring:
       name: "[ai-infra] Start production monitoring"
@@ -51,3 +61,11 @@ resources:
             environment_version: "4"
             dependencies:
               - ../dist/*.whl
+              # Pinned to the versions verified by `make smoke`: serverless pip cannot
+              # backtrack through the open ranges in pyproject.toml.
+              - databricks-sdk==0.172.0
+              - mlflow[databricks]==3.18.0
+              - databricks-langchain[memory]==0.23.0
+              - databricks-mcp==0.9.2
+              - mcp==1.30.0
+              - openai==2.54.0
